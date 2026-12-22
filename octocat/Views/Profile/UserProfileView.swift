@@ -11,6 +11,7 @@ struct UserProfileView: View {
 
     @State private var viewModel: UserProfileViewModel
     @State private var didCopyGitHubID = false
+    @State private var selectedActivityRepository: Repository?
 
     @Environment(\.openURL) private var openURL
     @Namespace private var tabNamespace
@@ -93,6 +94,14 @@ struct UserProfileView: View {
         .task(id: route.login) {
             viewModel.loadInitialIfNeeded()
         }
+        .onChange(of: viewModel.selectedTab) { _, newTab in
+            if newTab == .activity {
+                viewModel.loadActivitiesIfNeeded()
+            }
+        }
+        .navigationDestination(item: $selectedActivityRepository) { repository in
+            RepoDetailView(repository: repository)
+        }
     }
 
     // MARK: - Toolbar
@@ -103,6 +112,7 @@ struct UserProfileView: View {
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(.white)
         }
+        .tint(.white)
         .accessibilityLabel("分享 GitHub 主页")
     }
 
@@ -384,7 +394,9 @@ struct UserProfileView: View {
                         .padding(.top, 10)
                 }
 
-                if displayedRepos.isEmpty {
+                if viewModel.selectedTab == .activity {
+                    activityTabContent
+                } else if displayedRepos.isEmpty {
                     emptyTabView
                         .padding(.horizontal, 12)
                         .padding(.top, 16)
@@ -399,13 +411,99 @@ struct UserProfileView: View {
         .clipShape(sheetShape)
     }
 
+    @ViewBuilder
+    private var activityTabContent: some View {
+        if viewModel.isLoadingActivities && viewModel.activities.isEmpty {
+            ActivityTimelineSkeletonView()
+        } else if let errorMessage = viewModel.activityErrorMessage, viewModel.activities.isEmpty {
+            ContentUnavailableView {
+                Label("动态加载失败", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(errorMessage)
+            } actions: {
+                Button("重试") {
+                    viewModel.reloadActivities()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Color.octocatAccentRed)
+            }
+            .padding(.vertical, 32)
+            .frame(maxWidth: .infinity)
+            .background(Color.octocatSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(.horizontal, 12)
+            .padding(.top, 16)
+        } else if viewModel.activities.isEmpty {
+            let isOrg = viewModel.user?.isOrganization == true
+            ContentUnavailableView {
+                Label("暂无公开动态", systemImage: "clock.arrow.circlepath")
+            } description: {
+                Text(isOrg ? "该组织最近没有公开动态。" : "该账号最近没有公开动态。")
+            }
+            .padding(.vertical, 32)
+            .frame(maxWidth: .infinity)
+            .background(Color.octocatSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(.horizontal, 12)
+            .padding(.top, 16)
+        } else {
+            VStack(spacing: 10) {
+                if let errorMessage = viewModel.activityErrorMessage {
+                    inlineActivityErrorBanner(message: errorMessage)
+                        .padding(.top, 10)
+                }
+
+                UserActivityTimelineView(
+                    activities: viewModel.activities,
+                    showActor: viewModel.user?.isOrganization == true,
+                    loadingRepositoryFullName: viewModel.loadingRepositoryFullName
+                ) { item in
+                    Task {
+                        if let repo = await viewModel.resolveRepository(fullName: item.repoFullName) {
+                            selectedActivityRepository = repo
+                        } else if let fallbackURL = item.webURL {
+                            openURL(fallbackURL)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func inlineActivityErrorBanner(message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.system(size: 12))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            Button("重试") {
+                viewModel.reloadActivities()
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(Color.octocatAccentRed)
+        }
+        .padding(12)
+        .background(Color.octocatSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 12)
+    }
+
+    private func tabCount(for tab: UserProfileViewModel.Tab) -> Int? {
+        switch tab {
+        case .repositories:
+            return viewModel.repositories.count
+        case .starred:
+            return viewModel.starredRepositories.count
+        case .activity:
+            return viewModel.hasLoadedActivities ? viewModel.activities.count : nil
+        }
+    }
+
     private var profileTabSwitcher: some View {
         HStack(spacing: 26) {
             ForEach(viewModel.availableTabs) { tab in
                 let isSelected = viewModel.selectedTab == tab
-                let count = tab == .repositories
-                    ? viewModel.repositories.count
-                    : viewModel.starredRepositories.count
+                let count = tabCount(for: tab)
 
                 Button {
                     withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
@@ -417,10 +515,12 @@ struct UserProfileView: View {
                             Text(tab.title)
                                 .font(.system(size: 15, weight: isSelected ? .semibold : .regular))
                                 .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                            Text("\(count)")
-                                .font(.system(size: 11.5, weight: .regular))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary.opacity(0.7))
+                            if let count {
+                                Text("\(count)")
+                                    .font(.system(size: 11.5, weight: .regular))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary.opacity(0.7))
+                            }
                         }
 
                         if isSelected {

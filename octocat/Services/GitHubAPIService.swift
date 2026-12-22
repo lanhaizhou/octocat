@@ -189,14 +189,19 @@ struct GitHubAPIService: Sendable {
         }
     }
 
-    func fetchUserRepositories(username: String, page: Int = 1, perPage: Int = 30) async throws -> [Repository] {
+    func fetchUserRepositories(
+        username: String,
+        sort: String = "updated",
+        page: Int = 1,
+        perPage: Int = 30
+    ) async throws -> [Repository] {
         var components = URLComponents()
         components.scheme = "https"
         components.host = "api.github.com"
         components.path = "/users/\(username)/repos"
         components.queryItems = [
             URLQueryItem(name: "type", value: "owner"),
-            URLQueryItem(name: "sort", value: "updated"),
+            URLQueryItem(name: "sort", value: sort),
             URLQueryItem(name: "per_page", value: "\(perPage)"),
             URLQueryItem(name: "page", value: "\(page)")
         ]
@@ -409,11 +414,11 @@ struct GitHubAPIService: Sendable {
         }
     }
 
-    func fetchReceivedEvents(username: String, perPage: Int = 60) async throws -> [GitHubEvent] {
+    func fetchOrganizationPublicEvents(org: String, perPage: Int = 30) async throws -> [GitHubEvent] {
         var components = URLComponents()
         components.scheme = "https"
         components.host = "api.github.com"
-        components.path = "/users/\(username)/received_events"
+        components.path = "/orgs/\(org)/events"
         components.queryItems = [
             URLQueryItem(name: "per_page", value: "\(perPage)")
         ]
@@ -474,7 +479,79 @@ struct GitHubAPIService: Sendable {
         }
     }
 
-    private func performRequest(url: URL, method: String = "GET") async throws -> Data {
+    func fetchRepositoryIfExists(owner: String, repo: String) async throws -> Repository? {
+        do {
+            return try await fetchRepository(fullName: "\(owner)/\(repo)")
+        } catch GitHubAPIError.httpError(statusCode: 404) {
+            return nil
+        }
+    }
+
+    func fetchRepositorySubscription(owner: String, repo: String) async throws -> RepoWatchState {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "api.github.com"
+        components.path = "/repos/\(owner)/\(repo)/subscription"
+
+        guard let url = components.url else {
+            throw GitHubAPIError.invalidURL
+        }
+
+        do {
+            let data = try await performRequest(url: url)
+            let subscription = try JSONDecoder().decode(GitHubRepoSubscription.self, from: data)
+            return subscription.watchState
+        } catch GitHubAPIError.httpError(statusCode: 404) {
+            return .notWatching
+        } catch let error as GitHubAPIError {
+            throw error
+        } catch {
+            throw GitHubAPIError.decodingError
+        }
+    }
+
+    func updateRepositorySubscription(owner: String, repo: String, state: RepoWatchState) async throws {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "api.github.com"
+        components.path = "/repos/\(owner)/\(repo)/subscription"
+
+        guard let url = components.url else {
+            throw GitHubAPIError.invalidURL
+        }
+
+        switch state {
+        case .notWatching:
+            _ = try await performRequest(url: url, method: "DELETE")
+        case .watching:
+            let payload = try JSONSerialization.data(withJSONObject: ["subscribed": true, "ignored": false])
+            _ = try await performRequest(url: url, method: "PUT", body: payload)
+        case .ignoring:
+            let payload = try JSONSerialization.data(withJSONObject: ["subscribed": false, "ignored": true])
+            _ = try await performRequest(url: url, method: "PUT", body: payload)
+        }
+    }
+
+    func forkRepository(owner: String, repo: String, defaultBranchOnly: Bool) async throws -> Repository {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "api.github.com"
+        components.path = "/repos/\(owner)/\(repo)/forks"
+
+        guard let url = components.url else {
+            throw GitHubAPIError.invalidURL
+        }
+
+        let payload = try JSONSerialization.data(withJSONObject: ["default_branch_only": defaultBranchOnly])
+        let data = try await performRequest(url: url, method: "POST", body: payload)
+        do {
+            return try JSONDecoder().decode(Repository.self, from: data)
+        } catch {
+            throw GitHubAPIError.decodingError
+        }
+    }
+
+    private func performRequest(url: URL, method: String = "GET", body: Data? = nil) async throws -> Data {
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.httpMethod = method
@@ -482,7 +559,10 @@ struct GitHubAPIService: Sendable {
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
         request.setValue("Octocat-iOS/1.0", forHTTPHeaderField: "User-Agent")
-        if method == "PUT" {
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        } else if method == "PUT" {
             request.setValue("0", forHTTPHeaderField: "Content-Length")
         }
 

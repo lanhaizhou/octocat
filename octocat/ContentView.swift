@@ -7,6 +7,7 @@ struct ContentView: View {
 
     @State private var selection = Section.discover
     @State private var starStore = StarStore()
+    @State private var interactionStore = RepoInteractionStore()
     @State private var historyStore = BrowsingHistoryStore()
     @State private var appearanceStore = AppearanceStore()
     @State private var feedViewModel = FeedViewModel()
@@ -37,6 +38,7 @@ struct ContentView: View {
             }
         }
         .environment(starStore)
+        .environment(interactionStore)
         .environment(historyStore)
         .environment(appearanceStore)
         .preferredColorScheme(appearanceStore.appearance.colorScheme)

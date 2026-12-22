@@ -335,12 +335,15 @@ struct FeedView: View {
 
     @ViewBuilder
     private var followingBody: some View {
-        let items = viewModel.displayedFollowingItems
+        let repos = viewModel.displayedFollowingRepositories
+        let activeError = viewModel.selectedFollowingLogin != nil
+            ? viewModel.selectedUserErrorMessage
+            : viewModel.followingErrorMessage
         if !viewModel.hasGitHubToken {
             ContentUnavailableView {
                 Label("未配置 GitHub Token", systemImage: "key")
             } description: {
-                Text("在 .env 中配置 GITHUB_TOKEN 后即可查看关注动态")
+                Text("在 .env 中配置 GITHUB_TOKEN 后即可查看关注开发者的原创仓库")
             } actions: {
                 Button("去发现") {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
@@ -351,26 +354,30 @@ struct FeedView: View {
                 .tint(Color.octocatAccentRed)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if (viewModel.isLoadingFollowing || viewModel.isLoadingSelectedUser) && items.isEmpty {
+        } else if (viewModel.isLoadingFollowing || viewModel.isLoadingSelectedUser) && repos.isEmpty {
             skeletonMasonryView
-        } else if let errorMessage = viewModel.followingErrorMessage, items.isEmpty {
+        } else if let errorMessage = activeError, repos.isEmpty {
             ContentUnavailableView {
-                Label("动态加载失败", systemImage: "exclamationmark.triangle")
+                Label("关注内容加载失败", systemImage: "exclamationmark.triangle")
             } description: {
                 Text(errorMessage)
             } actions: {
                 Button("重试") {
-                    viewModel.reloadFollowing()
+                    if viewModel.selectedFollowingLogin != nil {
+                        viewModel.retrySelectedFollowingUser()
+                    } else {
+                        viewModel.reloadFollowing()
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Color.octocatAccentRed)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if viewModel.followingUsers.isEmpty && viewModel.followingItems.isEmpty {
+        } else if viewModel.followingUsers.isEmpty && viewModel.followingRepositories.isEmpty {
             ContentUnavailableView {
                 Label("还没有关注的开发者", systemImage: "person.2")
             } description: {
-                Text("在 GitHub 关注开发者后，这里会展示他们的 Star 与开源动态")
+                Text("在 GitHub 关注开发者后，这里会按最近 Push 时间展示他们的原创仓库")
             } actions: {
                 Button("去发现") {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
@@ -381,28 +388,40 @@ struct FeedView: View {
                 .tint(Color.octocatAccentRed)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if items.isEmpty {
-            ContentUnavailableView {
-                Label("暂无近期动态", systemImage: "tray")
-            } description: {
-                Text("TA 最近还没有公开的仓库动态")
-            } actions: {
-                Button("查看全部") {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        viewModel.selectFollowingUser(nil)
+        } else if repos.isEmpty {
+            if viewModel.selectedFollowingLogin != nil {
+                ContentUnavailableView {
+                    Label("暂无原创仓库", systemImage: "tray")
+                } description: {
+                    Text("TA 目前还没有公开的原创仓库")
+                } actions: {
+                    Button("查看全部") {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            viewModel.selectFollowingUser(nil)
+                        }
                     }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.octocatAccentRed)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Color.octocatAccentRed)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ContentUnavailableView {
+                    Label("暂无原创仓库", systemImage: "tray")
+                } description: {
+                    Text("你关注的开发者目前还没有公开的原创仓库")
+                } actions: {
+                    Button("刷新") {
+                        viewModel.reloadFollowing()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.octocatAccentRed)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
-                FollowingFeedGrid(
-                    items: items,
-                    hideActorLogin: viewModel.selectedFollowingLogin != nil
-                )
-                .padding(.bottom, 20)
+                RepositoryGrid(repositories: repos)
+                    .padding(.bottom, 20)
             }
             .scrollPosition($followingScrollPosition)
             .refreshable {

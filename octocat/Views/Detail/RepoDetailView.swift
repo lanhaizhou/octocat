@@ -10,6 +10,7 @@ struct RepoDetailView: View {
     let repository: Repository
 
     @Environment(StarStore.self) private var starStore
+    @Environment(RepoInteractionStore.self) private var interactionStore
     @Environment(BrowsingHistoryStore.self) private var historyStore
 
     private let collapsedBlockLimit = 10
@@ -27,6 +28,17 @@ struct RepoDetailView: View {
     @State private var switchTask: Task<Void, Never>?
     @State private var didCopyRepoName = false
 
+    // Transient UI state
+    @State private var isShowingForkSheet = false
+    @State private var forkDefaultBranchOnly = true
+    @State private var forkSheetError: String?
+    @State private var navigatedForkRepository: Repository?
+    @State private var actionErrorMessage: String?
+    @State private var toastMessage: String?
+    @State private var toastActionTitle: String?
+    @State private var toastForkTarget: Repository?
+    @State private var toastDismissTask: Task<Void, Never>?
+
     private enum InRepoMarkdownTarget {
         case file(path: String, ref: String?)
         case defaultReadme
@@ -40,6 +52,44 @@ struct RepoDetailView: View {
     private var isStarred: Bool {
         starStore.isStarred(repository)
     }
+
+    private var watchState: RepoWatchState {
+        interactionStore.watchState(for: repository)
+    }
+
+    private var displayedWatchersCount: Int? {
+        interactionStore.watcherCount(for: repository)
+    }
+
+    private var displayedForksCount: Int {
+        interactionStore.forkCount(for: repository)
+    }
+
+    private var isForked: Bool {
+        interactionStore.isForked(repository)
+    }
+
+    private var existingFork: Repository? {
+        interactionStore.forkedRepository(for: repository)
+    }
+
+    private var isOwnRepository: Bool {
+        interactionStore.isOwnRepository(repository)
+    }
+
+    private var isUpdatingWatch: Bool {
+        interactionStore.isUpdatingWatch(repository)
+    }
+
+    private var isForking: Bool {
+        interactionStore.isForking(repository)
+    }
+
+    private var resolvedDefaultBranch: String? {
+        interactionStore.defaultBranch(for: repository)
+    }
+
+    private static let forkedAccentColor = Color(red: 0.14, green: 0.65, blue: 0.39)
 
     private var languageTheme: LanguageTheme {
         LanguageTheme.theme(for: repository.language)
@@ -80,29 +130,50 @@ struct RepoDetailView: View {
             }
 
             #if os(iOS)
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                starToolbarButton
-
+            ToolbarItem(placement: .topBarTrailing) {
                 if let url = repository.htmlURL {
                     shareButton(url: url)
                 }
             }
             #else
-            ToolbarItemGroup(placement: .automatic) {
-                starToolbarButton
-
+            ToolbarItem(placement: .automatic) {
                 if let url = repository.htmlURL {
                     shareButton(url: url)
                 }
             }
             #endif
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            bottomInteractionArea
+        }
+        .sheet(isPresented: $isShowingForkSheet) {
+            forkConfirmationSheet
+        }
+        .alert(
+            "操作失败",
+            isPresented: Binding(
+                get: { actionErrorMessage != nil },
+                set: { if !$0 { actionErrorMessage = nil } }
+            )
+        ) {
+            Button("知道了", role: .cancel) {
+                actionErrorMessage = nil
+            }
+        } message: {
+            Text(actionErrorMessage ?? "")
+        }
+        .navigationDestination(item: $navigatedForkRepository) { repo in
+            RepoDetailView(repository: repo)
+        }
         .task(id: repository.id) {
             historyStore.record(repository)
-            await loadReadme()
+            async let readmeTask: Void = loadReadme()
+            async let interactionTask: Void = loadInteractionState()
+            _ = await (readmeTask, interactionTask)
         }
         .onDisappear {
             switchTask?.cancel()
+            toastDismissTask?.cancel()
         }
     }
 
@@ -139,28 +210,436 @@ struct RepoDetailView: View {
         }
     }
 
-    private var starToolbarButton: some View {
-        Button {
-            starStore.toggleStar(repository)
-        } label: {
-            Image(systemName: isStarred ? "star.fill" : "star")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(isStarred ? Color.orange : .primary)
-                .symbolEffect(.bounce, value: isStarred)
-        }
-        .disabled(starStore.isPending(repository))
-        .opacity(starStore.isPending(repository) ? 0.5 : 1)
-        .accessibilityLabel(isStarred ? "取消 Star" : "Star")
-        .accessibilityHint(starStore.isGitHubSyncEnabled ? "将同步到 GitHub 账号" : "仅保存在本机")
-    }
-
     private func shareButton(url: URL) -> some View {
         ShareLink(item: url) {
             Image(systemName: "arrowshape.turn.up.right")
                 .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(.primary)
+                .foregroundStyle(Color.primary)
         }
+        .tint(Color.primary)
         .accessibilityLabel("分享仓库链接")
+    }
+
+    // MARK: - Bottom Interaction Bar
+
+    private var bottomInteractionArea: some View {
+        VStack(spacing: 10) {
+            if let message = toastMessage {
+                toastBanner(message: message, actionTitle: toastActionTitle)
+                    .padding(.horizontal, 20)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            floatingGlassButtons
+                .frame(maxWidth: 380)
+                .padding(.horizontal, 20)
+                .padding(.top, 6)
+                .padding(.bottom, 8)
+        }
+        .frame(maxWidth: .infinity)
+        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: toastMessage)
+    }
+
+    @ViewBuilder
+    private var floatingGlassButtons: some View {
+        #if !os(visionOS)
+        GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 10) {
+                bottomWatchControl
+                bottomForkButton
+                bottomStarButton
+            }
+        }
+        #else
+        HStack(spacing: 10) {
+            bottomWatchControl
+            bottomForkButton
+            bottomStarButton
+        }
+        #endif
+    }
+
+    private func glassCapsuleSurface<Content: View>(
+        tintColor: Color? = nil,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let base = content()
+            .frame(maxWidth: .infinity)
+            .frame(height: 44)
+            .contentShape(Capsule())
+
+        #if !os(visionOS)
+        if let tintColor {
+            return base.glassEffect(.regular.tint(tintColor.opacity(0.18)).interactive(), in: .capsule)
+        }
+        return base.glassEffect(.regular.interactive(), in: .capsule)
+        #else
+        return base
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay {
+                if let tintColor {
+                    Capsule()
+                        .fill(tintColor.opacity(0.14))
+                        .allowsHitTesting(false)
+                }
+            }
+        #endif
+    }
+
+    private var bottomStarButton: some View {
+        let activeColor: Color? = isStarred ? .orange : nil
+        let foreground = activeColor ?? Color.primary
+
+        return Button {
+            starStore.toggleStar(repository)
+        } label: {
+            glassCapsuleSurface(tintColor: activeColor) {
+                HStack(spacing: 5) {
+                    Image(systemName: isStarred ? "star.fill" : "star")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(foreground)
+                        .symbolEffect(.bounce, value: isStarred)
+
+                    Text(starStore.formattedStarCount(for: repository))
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(foreground)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .tint(foreground)
+        .disabled(starStore.isPending(repository))
+        .opacity(starStore.isPending(repository) ? 0.55 : 1)
+        .animation(.easeInOut(duration: 0.2), value: isStarred)
+        .accessibilityLabel(isStarred ? "取消 Star" : "Star")
+    }
+
+    private var bottomForkButton: some View {
+        let activeColor: Color? = isForked ? Self.forkedAccentColor : nil
+        let foreground = activeColor ?? Color.primary
+
+        return Button {
+            handleForkButtonTap()
+        } label: {
+            glassCapsuleSurface(tintColor: activeColor) {
+                HStack(spacing: 5) {
+                    if isForking {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .frame(width: 15, height: 15)
+                    } else {
+                        Image(systemName: "tuningfork")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(foreground)
+                    }
+
+                    Text(Repository.formatCount(displayedForksCount))
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(foreground)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .tint(foreground)
+        .disabled(isForking)
+        .opacity(isOwnRepository ? 0.5 : 1)
+        .animation(.easeInOut(duration: 0.2), value: isForked)
+        .accessibilityLabel(isForked ? "已 Fork，查看我的 Fork" : "Fork 仓库")
+    }
+
+    @ViewBuilder
+    private var bottomWatchControl: some View {
+        let tintColor: Color = {
+            switch watchState {
+            case .watching:
+                return Color.blue
+            case .ignoring:
+                return Color.secondary
+            case .notWatching:
+                return Color.primary
+            }
+        }()
+
+        if GitHubAPIService.hasToken {
+            Menu {
+                Section("通知订阅") {
+                    watchMenuOption(
+                        state: .watching,
+                        title: "全部动态",
+                        subtitle: "接收此仓库的所有通知"
+                    )
+                    watchMenuOption(
+                        state: .ignoring,
+                        title: "忽略通知",
+                        subtitle: "静音此仓库的所有通知"
+                    )
+                    watchMenuOption(
+                        state: .notWatching,
+                        title: "取消关注",
+                        subtitle: "仅在被 @ 提及或参与时接收"
+                    )
+                }
+            } label: {
+                watchControlLabel
+            }
+            .tint(tintColor)
+            #if os(macOS)
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            #endif
+            .disabled(isUpdatingWatch)
+            .animation(.easeInOut(duration: 0.2), value: watchState)
+            .accessibilityLabel("Watch 订阅设置：\(watchState.title)")
+        } else {
+            Button {
+                actionErrorMessage = "请先在 .env 中配置 GITHUB_TOKEN 后再管理 Watch 订阅。"
+            } label: {
+                watchControlLabel
+            }
+            .buttonStyle(.plain)
+            .tint(Color.primary)
+            .accessibilityLabel("Watch 订阅设置")
+        }
+    }
+
+    private var watchControlLabel: some View {
+        let glassTint: Color? = {
+            switch watchState {
+            case .watching:
+                return Color.blue
+            case .ignoring:
+                return Color.gray
+            case .notWatching:
+                return nil
+            }
+        }()
+        let foreground: Color = {
+            switch watchState {
+            case .watching:
+                return Color.blue
+            case .ignoring:
+                return Color.secondary
+            case .notWatching:
+                return Color.primary
+            }
+        }()
+
+        return glassCapsuleSurface(tintColor: glassTint) {
+            HStack(spacing: 5) {
+                if isUpdatingWatch {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .frame(width: 16, height: 16)
+                } else {
+                    Image(systemName: watchState.systemImage)
+                        .font(.system(size: 15.5, weight: .medium))
+                        .foregroundStyle(foreground)
+                }
+
+                Text(displayedWatchersCount.map { Repository.formatCount($0) } ?? "Watch")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(foreground)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private func watchMenuOption(state: RepoWatchState, title: String, subtitle: String) -> some View {
+        Button {
+            updateWatchState(to: state)
+        } label: {
+            if watchState == state {
+                Image(systemName: "checkmark")
+            }
+            Text(title)
+            Text(subtitle)
+        }
+    }
+
+    @ViewBuilder
+    private func toastBanner(message: String, actionTitle: String?) -> some View {
+        let content = HStack(spacing: 10) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 14))
+                .foregroundStyle(.green)
+
+            Text(message)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(Color.primary)
+                .lineLimit(1)
+
+            if let actionTitle, let target = toastForkTarget {
+                Spacer(minLength: 4)
+                Button(actionTitle) {
+                    toastDismissTask?.cancel()
+                    toastMessage = nil
+                    toastActionTitle = nil
+                    toastForkTarget = nil
+                    navigatedForkRepository = target
+                }
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(Color.octocatAccentRed)
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+
+        #if !os(visionOS)
+        content.glassEffect(.regular, in: .capsule)
+        #else
+        content.background(.ultraThinMaterial, in: Capsule())
+        #endif
+    }
+
+    // MARK: - Fork Confirmation Sheet
+
+    private var forkConfirmationSheet: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 16) {
+                if let existingFork {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 14))
+                                .foregroundStyle(Self.forkedAccentColor)
+                            Text("已 Fork 到你的账号")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Self.forkedAccentColor)
+                        }
+
+                        Text(existingFork.fullName)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+
+                        if let description = existingFork.displayDescription {
+                            Text(description)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(
+                        Color.octocatProfileCanvas,
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
+
+                    Spacer(minLength: 0)
+
+                    Button {
+                        isShowingForkSheet = false
+                        navigatedForkRepository = existingFork
+                    } label: {
+                        Text("查看我的 Fork")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                            .background(Self.forkedAccentColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(repository.fullName)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+
+                        if let description = repository.displayDescription {
+                            Text(description)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(
+                        Color.octocatProfileCanvas,
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle("仅复制默认分支", isOn: $forkDefaultBranchOnly)
+                            .font(.system(size: 14, weight: .medium))
+                            .tint(Color.octocatAccentRed)
+
+                        if let branch = resolvedDefaultBranch, !branch.isEmpty {
+                            Text("开启后仅将 \(branch) 分支复制到你的账号下。")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("开启后仅复制默认分支到你的账号下。")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if let error = forkSheetError {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.orange)
+                            Text(error)
+                                .font(.system(size: 12))
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
+                    Spacer(minLength: 0)
+
+                    Button {
+                        Task {
+                            await confirmFork()
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if isForking {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(.white)
+                            }
+                            Text(isForking ? "正在 Fork..." : "确认 Fork")
+                                .font(.system(size: 15, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(Color.octocatAccentRed, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isForking)
+                }
+            }
+            .padding(16)
+            .background(Color.octocatSurface)
+            .navigationTitle("Fork 仓库")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(existingFork != nil ? "关闭" : "取消") {
+                        isShowingForkSheet = false
+                    }
+                    .foregroundStyle(Color.primary)
+                    .disabled(isForking)
+                }
+            }
+        }
+        .presentationDetents([.height(existingFork != nil ? 230 : 290)])
+        #if os(macOS)
+        .frame(minWidth: 380)
+        #endif
     }
 
     // MARK: - Hero Cover
@@ -200,19 +679,19 @@ struct RepoDetailView: View {
                 .foregroundStyle(.primary)
                 .textSelection(.enabled)
 
-            Text(repository.displayDescription)
-                .font(.system(size: 15))
-                .foregroundStyle(.primary)
-                .lineSpacing(5)
-                .textSelection(.enabled)
+            if let description = repository.displayDescription {
+                Text(description)
+                    .font(.system(size: 15))
+                    .foregroundStyle(.primary)
+                    .lineSpacing(5)
+                    .textSelection(.enabled)
+            }
 
             if !repository.displayTopics.isEmpty {
                 topicsSection
             }
 
             metaRow
-
-            statsStrip
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 16)
@@ -253,74 +732,13 @@ struct RepoDetailView: View {
 
             Spacer(minLength: 8)
 
-            if let updatedDate = repository.formattedUpdatedDate {
-                Text(updatedDate)
+            if let displayDate = (interactionStore.detailedRepositories[repository.id] ?? repository).formattedPushedDate {
+                Text(displayDate)
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary.opacity(0.85))
                     .lineLimit(1)
             }
         }
-    }
-
-    private var statsStrip: some View {
-        HStack(spacing: 0) {
-            statColumn(value: starStore.formattedStarCount(for: repository), label: "Stars")
-
-            statDivider
-
-            statColumn(value: repository.formattedForks, label: "Forks")
-
-            if let issues = repository.openIssuesCount {
-                statDivider
-                statColumn(value: Repository.formatCount(issues), label: "Issues")
-            }
-
-            if let language = repository.language, !language.isEmpty {
-                statDivider
-                VStack(spacing: 3) {
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(languageTheme.badgeColor)
-                            .frame(width: 6.5, height: 6.5)
-                        Text(language)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    }
-                    Text("语言")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 4)
-            }
-        }
-        .padding(.vertical, 12)
-        .background(
-            Color.octocatProfileCanvas,
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-        )
-    }
-
-    private func statColumn(value: String, label: String) -> some View {
-        VStack(spacing: 3) {
-            Text(value)
-                .font(.system(size: 15, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-            Text(label)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private var statDivider: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(0.08))
-            .frame(width: 0.5, height: 22)
     }
 
     // MARK: - Full-Width README Section
@@ -453,6 +871,85 @@ struct RepoDetailView: View {
     }
 
     // MARK: - Helpers
+
+    private func loadInteractionState() async {
+        if let fetchedDetail = await interactionStore.refreshState(for: repository) {
+            starStore.recordAuthoritativeStarCounts([fetchedDetail])
+        }
+    }
+
+    private func handleForkButtonTap() {
+        if !GitHubAPIService.hasToken {
+            actionErrorMessage = "请先在 .env 中配置 GITHUB_TOKEN 后再进行 Fork 操作。"
+        } else if isOwnRepository {
+            actionErrorMessage = "这是你自己的仓库，无需 Fork。"
+        } else {
+            forkSheetError = nil
+            isShowingForkSheet = true
+        }
+    }
+
+    private func confirmFork() async {
+        guard !isForking else { return }
+        forkSheetError = nil
+
+        do {
+            let created = try await interactionStore.forkRepository(
+                repository,
+                defaultBranchOnly: forkDefaultBranchOnly
+            )
+            isShowingForkSheet = false
+            showToast("已 Fork 至 \(created.fullName)", actionTitle: "查看", forkTarget: created, duration: 5.0)
+        } catch let error as RepoInteractionError {
+            forkSheetError = error.errorDescription
+        } catch let apiError as GitHubAPIError {
+            forkSheetError = apiError.errorDescription
+        } catch {
+            forkSheetError = error.localizedDescription
+        }
+    }
+
+    private func updateWatchState(to newState: RepoWatchState) {
+        guard !isUpdatingWatch, newState != watchState else { return }
+        Task {
+            do {
+                try await interactionStore.updateWatchState(for: repository, to: newState)
+                switch newState {
+                case .watching:
+                    showToast("已开启全部动态提醒", duration: 2.0)
+                case .ignoring:
+                    showToast("已忽略此仓库通知", duration: 2.0)
+                case .notWatching:
+                    showToast("已取消关注", duration: 2.0)
+                }
+            } catch let error as RepoInteractionError {
+                actionErrorMessage = error.errorDescription
+            } catch let apiError as GitHubAPIError {
+                actionErrorMessage = apiError.errorDescription
+            } catch {
+                actionErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func showToast(
+        _ message: String,
+        actionTitle: String? = nil,
+        forkTarget: Repository? = nil,
+        duration: Double
+    ) {
+        toastDismissTask?.cancel()
+        toastMessage = message
+        toastActionTitle = actionTitle
+        toastForkTarget = forkTarget
+        toastDismissTask = Task {
+            try? await Task.sleep(for: .seconds(duration))
+            guard !Task.isCancelled else { return }
+            toastMessage = nil
+            toastActionTitle = nil
+            toastForkTarget = nil
+        }
+    }
 
     private func loadReadme() async {
         isLoadingReadme = true

@@ -175,11 +175,13 @@ struct RepoCoverView: View {
                     .lineLimit(2)
                     .minimumScaleFactor(0.75)
 
-                Text(repository.displayDescription)
-                    .font(.system(size: 11.5, weight: .regular))
-                    .foregroundStyle(.white.opacity(0.76))
-                    .lineSpacing(2.5)
-                    .lineLimit(3)
+                if let description = repository.displayDescription {
+                    Text(description)
+                        .font(.system(size: 11.5, weight: .regular))
+                        .foregroundStyle(.white.opacity(0.76))
+                        .lineSpacing(2.5)
+                        .lineLimit(3)
+                }
 
                 Spacer(minLength: 6)
 

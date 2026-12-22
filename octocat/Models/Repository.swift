@@ -12,6 +12,16 @@ struct GitHubSearchResponse: Codable, Sendable {
     }
 }
 
+struct RepositoryReference: Codable, Hashable, Sendable {
+    let id: Int
+    let fullName: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case fullName = "full_name"
+    }
+}
+
 struct Repository: Identifiable, Codable, Hashable, Sendable {
     let id: Int
     let name: String
@@ -24,6 +34,12 @@ struct Repository: Identifiable, Codable, Hashable, Sendable {
     let language: String?
     let topics: [String]?
     let openIssuesCount: Int?
+    let subscribersCount: Int?
+    let defaultBranch: String?
+    let fork: Bool?
+    let parent: RepositoryReference?
+    let source: RepositoryReference?
+    let pushedAt: String?
     let updatedAt: String?
 
     enum CodingKeys: String, CodingKey {
@@ -38,6 +54,12 @@ struct Repository: Identifiable, Codable, Hashable, Sendable {
         case language
         case topics
         case openIssuesCount = "open_issues_count"
+        case subscribersCount = "subscribers_count"
+        case defaultBranch = "default_branch"
+        case fork
+        case parent
+        case source
+        case pushedAt = "pushed_at"
         case updatedAt = "updated_at"
     }
 
@@ -54,9 +76,9 @@ struct Repository: Identifiable, Codable, Hashable, Sendable {
         URL(string: htmlUrl)
     }
 
-    var displayDescription: String {
+    var displayDescription: String? {
         let trimmed = (description ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "暂无项目简介，点击查看详情与 README。" : trimmed
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     var displayTopics: [String] {
@@ -71,11 +93,53 @@ struct Repository: Identifiable, Codable, Hashable, Sendable {
         Self.formatCount(forksCount)
     }
 
-    var formattedUpdatedDate: String? {
-        guard let updatedAt, updatedAt.count >= 10 else { return nil }
-        let prefix = String(updatedAt.prefix(10))
-        guard prefix.contains("-") else { return nil }
-        return "更新于 \(prefix)"
+    var isFork: Bool {
+        fork ?? false
+    }
+
+    var updatedDate: Date? {
+        Self.parseISO8601(updatedAt)
+    }
+
+    var pushedDate: Date? {
+        Self.parseISO8601(pushedAt)
+    }
+
+    var recentPushDate: Date {
+        pushedDate ?? updatedDate ?? .distantPast
+    }
+
+    var formattedPushedDate: String? {
+        if let dateText = Self.formattedDayString(date: pushedDate, raw: pushedAt) {
+            return "最近 Push \(dateText)"
+        }
+        if let dateText = Self.formattedDayString(date: updatedDate, raw: updatedAt) {
+            return "更新于 \(dateText)"
+        }
+        return nil
+    }
+
+    private static func formattedDayString(date: Date?, raw: String?) -> String? {
+        if let date {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyy-MM-dd"
+            return formatter.string(from: date)
+        }
+        guard let raw, raw.count >= 10 else { return nil }
+        let prefix = String(raw.prefix(10))
+        return prefix.contains("-") ? prefix : nil
+    }
+
+    static func parseISO8601(_ value: String?) -> Date? {
+        guard let value else { return nil }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        if let date = formatter.date(from: value) {
+            return date
+        }
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.date(from: value)
     }
 
     // MARK: - Feed Cover Layout Metadata
@@ -213,4 +277,44 @@ struct ReadmeDocument: Sendable {
     let markdown: String
     let rawBaseURL: URL?
     let webBaseURL: URL?
+}
+
+enum RepoWatchState: String, Hashable, Sendable {
+    case notWatching
+    case watching
+    case ignoring
+
+    var title: String {
+        switch self {
+        case .notWatching:
+            return "未关注"
+        case .watching:
+            return "全部动态"
+        case .ignoring:
+            return "忽略通知"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .notWatching:
+            return "eye"
+        case .watching:
+            return "eye.fill"
+        case .ignoring:
+            return "eye.slash.fill"
+        }
+    }
+}
+
+struct GitHubRepoSubscription: Decodable, Sendable {
+    let subscribed: Bool
+    let ignored: Bool
+
+    var watchState: RepoWatchState {
+        if ignored {
+            return .ignoring
+        }
+        return subscribed ? .watching : .notWatching
+    }
 }

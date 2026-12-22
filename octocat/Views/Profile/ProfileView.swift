@@ -18,6 +18,7 @@ struct ProfileView: View {
     @State private var cacheSizeText = ""
     @State private var didClearCache = false
     @State private var didCopyGitHubID = false
+    @State private var selectedActivityRepository: Repository?
 
     @Environment(StarStore.self) private var starStore
     @Environment(BrowsingHistoryStore.self) private var historyStore
@@ -57,6 +58,9 @@ struct ProfileView: View {
         .navigationDestination(isPresented: $isShowingBrowsingHistory) {
             BrowsingHistoryView()
         }
+        .navigationDestination(item: $selectedActivityRepository) { repository in
+            RepoDetailView(repository: repository)
+        }
         .alert("清除缓存", isPresented: $isShowingClearCacheAlert) {
             Button("清除", role: .destructive) {
                 clearLocalCache()
@@ -72,6 +76,11 @@ struct ProfileView: View {
         }
         .task {
             viewModel.loadInitialIfNeeded()
+        }
+        .onChange(of: viewModel.selectedTab) { _, newTab in
+            if newTab == .activity {
+                viewModel.loadActivitiesIfNeeded()
+            }
         }
     }
 
@@ -487,7 +496,9 @@ struct ProfileView: View {
                         .padding(.top, 10)
                 }
 
-                if viewModel.selectedTab == .starred && starStore.isSyncing && displayedRepos.isEmpty {
+                if viewModel.selectedTab == .activity {
+                    activityTabContent
+                } else if viewModel.selectedTab == .starred && starStore.isSyncing && displayedRepos.isEmpty {
                     SkeletonMasonryGrid(rowCount: 2)
                 } else if displayedRepos.isEmpty {
                     emptyTabView
@@ -504,13 +515,102 @@ struct ProfileView: View {
         .clipShape(sheetShape)
     }
 
+    @ViewBuilder
+    private var activityTabContent: some View {
+        if viewModel.isLoadingActivities && viewModel.activities.isEmpty {
+            ActivityTimelineSkeletonView()
+        } else if let errorMessage = viewModel.activityErrorMessage, viewModel.activities.isEmpty {
+            ContentUnavailableView {
+                Label("动态加载失败", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(errorMessage)
+            } actions: {
+                Button("重试") {
+                    viewModel.reloadActivities()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Color.octocatAccentRed)
+            }
+            .padding(.vertical, 32)
+            .frame(maxWidth: .infinity)
+            .background(Color.octocatSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(.horizontal, 12)
+            .padding(.top, 16)
+        } else if viewModel.activities.isEmpty {
+            ContentUnavailableView {
+                Label("暂无公开动态", systemImage: "clock.arrow.circlepath")
+            } description: {
+                Text("你最近还没有公开的 GitHub 动态。")
+            }
+            .padding(.vertical, 32)
+            .frame(maxWidth: .infinity)
+            .background(Color.octocatSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(.horizontal, 12)
+            .padding(.top, 16)
+        } else {
+            VStack(spacing: 10) {
+                if let errorMessage = viewModel.activityErrorMessage {
+                    inlineActivityErrorBanner(message: errorMessage)
+                        .padding(.top, 10)
+                }
+
+                UserActivityTimelineView(
+                    activities: viewModel.activities,
+                    showActor: false,
+                    loadingRepositoryFullName: viewModel.loadingRepositoryFullName
+                ) { item in
+                    Task {
+                        if let starredMatch = starStore.repositories.first(where: {
+                            $0.fullName.caseInsensitiveCompare(item.repoFullName) == .orderedSame
+                        }) {
+                            selectedActivityRepository = starredMatch
+                        } else if let repo = await viewModel.resolveRepository(fullName: item.repoFullName) {
+                            selectedActivityRepository = repo
+                        } else if let fallbackURL = item.webURL {
+                            openURL(fallbackURL)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func inlineActivityErrorBanner(message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.system(size: 12))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            Button("重试") {
+                viewModel.reloadActivities()
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(Color.octocatAccentRed)
+        }
+        .padding(12)
+        .background(Color.octocatSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 12)
+    }
+
+    private func tabCount(for tab: ProfileViewModel.ProfileTab) -> Int? {
+        switch tab {
+        case .repositories:
+            return viewModel.repositories.count
+        case .starred:
+            return displayedStarredRepositories.count
+        case .activity:
+            return viewModel.hasLoadedActivities ? viewModel.activities.count : nil
+        }
+    }
+
     private var profileTabSwitcher: some View {
         HStack(spacing: 26) {
             ForEach(ProfileViewModel.ProfileTab.allCases) { tab in
                 let isSelected = viewModel.selectedTab == tab
-                let count = tab == .repositories
-                    ? viewModel.repositories.count
-                    : displayedStarredRepositories.count
+                let count = tabCount(for: tab)
 
                 Button {
                     withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
@@ -522,10 +622,12 @@ struct ProfileView: View {
                             Text(tab.title)
                                 .font(.system(size: 15, weight: isSelected ? .semibold : .regular))
                                 .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                            Text("\(count)")
-                                .font(.system(size: 11.5, weight: .regular))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary.opacity(0.7))
+                            if let count {
+                                Text("\(count)")
+                                    .font(.system(size: 11.5, weight: .regular))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary.opacity(0.7))
+                            }
                         }
 
                         if isSelected {

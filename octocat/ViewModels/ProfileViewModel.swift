@@ -6,6 +6,7 @@ final class ProfileViewModel {
     enum ProfileTab: String, CaseIterable, Identifiable {
         case repositories
         case starred
+        case activity
 
         var id: String { rawValue }
 
@@ -15,6 +16,8 @@ final class ProfileViewModel {
                 return "我的仓库"
             case .starred:
                 return "Star"
+            case .activity:
+                return "动态"
             }
         }
     }
@@ -23,12 +26,19 @@ final class ProfileViewModel {
     private(set) var user: GitHubUser?
     private(set) var repositories: [Repository] = []
     private(set) var starredRepositories: [Repository] = []
+    private(set) var activities: [UserActivityItem] = []
     private(set) var totalReceivedStars: Int = 0
     private(set) var isLoading: Bool = false
+    private(set) var isLoadingActivities: Bool = false
+    private(set) var hasLoadedActivities: Bool = false
     private(set) var errorMessage: String?
+    private(set) var activityErrorMessage: String?
+    private(set) var loadingRepositoryFullName: String?
 
     private var activeTask: Task<Void, Never>?
     private var starCountTask: Task<Void, Never>?
+    private var activityTask: Task<Void, Never>?
+    private var repoDetailCache: [String: Repository] = [:]
     private let apiService: GitHubAPIService
 
     init(apiService: GitHubAPIService = .shared) {
@@ -45,6 +55,8 @@ final class ProfileViewModel {
             return repositories
         case .starred:
             return starredRepositories
+        case .activity:
+            return []
         }
     }
 
@@ -56,6 +68,7 @@ final class ProfileViewModel {
     func reload() {
         activeTask?.cancel()
         starCountTask?.cancel()
+        activityTask?.cancel()
         activeTask = Task {
             await fetchProfile(isPullToRefresh: false)
         }
@@ -64,7 +77,40 @@ final class ProfileViewModel {
     func refresh() async {
         activeTask?.cancel()
         starCountTask?.cancel()
+        activityTask?.cancel()
         await fetchProfile(isPullToRefresh: true)
+    }
+
+    func loadActivitiesIfNeeded() {
+        guard let user, !hasLoadedActivities, !isLoadingActivities else { return }
+        activityTask?.cancel()
+        activityTask = Task {
+            await fetchActivities(for: user, isPullToRefresh: false)
+        }
+    }
+
+    func reloadActivities() {
+        guard let user else { return }
+        activityTask?.cancel()
+        activityTask = Task {
+            await fetchActivities(for: user, isPullToRefresh: false)
+        }
+    }
+
+    func resolveRepository(fullName: String) async -> Repository? {
+        let key = fullName.lowercased()
+        if let cached = repoDetailCache[key] {
+            return cached
+        }
+        guard loadingRepositoryFullName == nil else { return nil }
+        loadingRepositoryFullName = fullName
+        defer { loadingRepositoryFullName = nil }
+
+        if let fetched = try? await apiService.fetchRepository(fullName: fullName) {
+            repoDetailCache[key] = fetched
+            return fetched
+        }
+        return nil
     }
 
     private func fetchProfile(isPullToRefresh: Bool) async {
@@ -96,6 +142,13 @@ final class ProfileViewModel {
             starredRepositories = starred
             totalReceivedStars = repos.reduce(0) { $0 + $1.stargazersCount }
 
+            for repo in repos {
+                repoDetailCache[repo.fullName.lowercased()] = repo
+            }
+            for repo in starred {
+                repoDetailCache[repo.fullName.lowercased()] = repo
+            }
+
             starCountTask?.cancel()
             if fetchedUser.publicRepos > repos.count {
                 let service = self.apiService
@@ -110,6 +163,15 @@ final class ProfileViewModel {
                     self?.totalReceivedStars = total
                 }
             }
+
+            activityTask?.cancel()
+            if isPullToRefresh && selectedTab == .activity {
+                await fetchActivities(for: fetchedUser, isPullToRefresh: true)
+            } else {
+                activityTask = Task { [weak self] in
+                    await self?.fetchActivities(for: fetchedUser, isPullToRefresh: isPullToRefresh)
+                }
+            }
         } catch is CancellationError {
             return
         } catch let apiError as GitHubAPIError {
@@ -119,5 +181,28 @@ final class ProfileViewModel {
         }
 
         isLoading = false
+    }
+
+    private func fetchActivities(for user: GitHubUser, isPullToRefresh: Bool) async {
+        if !isPullToRefresh {
+            isLoadingActivities = true
+        }
+        activityErrorMessage = nil
+
+        do {
+            let events = try await apiService.fetchUserPublicEvents(username: user.login, perPage: 50)
+            try Task.checkCancellation()
+
+            activities = events.compactMap { $0.toActivityItem() }
+            hasLoadedActivities = true
+        } catch is CancellationError {
+            return
+        } catch let apiError as GitHubAPIError {
+            activityErrorMessage = apiError.errorDescription
+        } catch {
+            activityErrorMessage = error.localizedDescription
+        }
+
+        isLoadingActivities = false
     }
 }
