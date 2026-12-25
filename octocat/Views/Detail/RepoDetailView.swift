@@ -20,11 +20,10 @@ struct RepoDetailView: View {
     @State private var isLoadingReadme = false
     @State private var readmeError: String?
     @State private var isReadmeExpanded = false
-    @State private var defaultDocumentKey: String?
-    @State private var activeDocumentKey: String?
+    @State private var activeDocumentKey: InRepoMarkdownTarget = .defaultReadme
     @State private var isSwitchingDocument = false
     @State private var documentSwitchError: String?
-    @State private var documentCache: [String: (document: ReadmeDocument, blocks: [MarkdownBlock])] = [:]
+    @State private var documentCache: [InRepoMarkdownTarget: (document: ReadmeDocument, blocks: [MarkdownBlock])] = [:]
     @State private var switchTask: Task<Void, Never>?
     @State private var didCopyRepoName = false
 
@@ -39,14 +38,13 @@ struct RepoDetailView: View {
     @State private var toastForkTarget: Repository?
     @State private var toastDismissTask: Task<Void, Never>?
 
-    private enum InRepoMarkdownTarget {
+    private enum InRepoMarkdownTarget: Hashable {
         case file(path: String, ref: String?)
         case defaultReadme
     }
 
     private var isViewingAlternateDocument: Bool {
-        guard let activeDocumentKey, let defaultDocumentKey else { return false }
-        return activeDocumentKey != defaultDocumentKey
+        activeDocumentKey != .defaultReadme
     }
 
     private var isStarred: Bool {
@@ -173,7 +171,9 @@ struct RepoDetailView: View {
         }
         .onDisappear {
             switchTask?.cancel()
+            isSwitchingDocument = false
             toastDismissTask?.cancel()
+            toastMessage = nil
         }
     }
 
@@ -364,7 +364,7 @@ struct RepoDetailView: View {
             }
         }()
 
-        if GitHubAPIService.hasToken {
+        if GitHubAPIService.shared.hasToken {
             Menu {
                 Section("通知订阅") {
                     watchMenuOption(
@@ -396,7 +396,7 @@ struct RepoDetailView: View {
             .accessibilityLabel("Watch 订阅设置：\(watchState.title)")
         } else {
             Button {
-                actionErrorMessage = "请先在 .env 中配置 GITHUB_TOKEN 后再管理 Watch 订阅。"
+                actionErrorMessage = "请先在 .env 中配置 GITHUB_TOKEN 再管理 Watch 订阅。"
             } label: {
                 watchControlLabel
             }
@@ -732,7 +732,7 @@ struct RepoDetailView: View {
 
             Spacer(minLength: 8)
 
-            if let displayDate = (interactionStore.detailedRepositories[repository.id] ?? repository).formattedPushedDate {
+            if let displayDate = interactionStore.latestUpdateText(for: repository) {
                 Text(displayDate)
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary.opacity(0.85))
@@ -754,8 +754,15 @@ struct RepoDetailView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.primary)
 
-                if isViewingAlternateDocument, let activeLabel = readmeDocument?.name ?? activeDocumentKey {
-                    Text(activeLabel)
+                if isViewingAlternateDocument {
+                    Button("返回 README") {
+                        switchDocument(to: .defaultReadme)
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(.blue)
+
+                    Text(readmeDocument?.name ?? readmeDocument?.path ?? "")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -810,13 +817,11 @@ struct RepoDetailView: View {
                     : Array(readmeBlocks.prefix(collapsedBlockLimit))
 
                 VStack(alignment: .leading, spacing: 16) {
-                    MarkdownView(
-                        blocks: visibleBlocks,
-                        webBaseURL: readmeDocument?.webBaseURL
-                    )
-                    .environment(\.openURL, OpenURLAction { url in
-                        handleReadmeLink(url)
-                    })
+                    MarkdownView(blocks: visibleBlocks)
+                        .id(activeDocumentKey)
+                        .environment(\.openURL, OpenURLAction { url in
+                            handleReadmeLink(url)
+                        })
 
                     if !isReadmeExpanded && readmeBlocks.count > collapsedBlockLimit {
                         Button {
@@ -873,14 +878,14 @@ struct RepoDetailView: View {
     // MARK: - Helpers
 
     private func loadInteractionState() async {
-        if let fetchedDetail = await interactionStore.refreshState(for: repository) {
+        if let fetchedDetail = await interactionStore.refreshState(for: repository), !Task.isCancelled {
             starStore.recordAuthoritativeStarCounts([fetchedDetail])
         }
     }
 
     private func handleForkButtonTap() {
-        if !GitHubAPIService.hasToken {
-            actionErrorMessage = "请先在 .env 中配置 GITHUB_TOKEN 后再进行 Fork 操作。"
+        if !GitHubAPIService.shared.hasToken {
+            actionErrorMessage = "请先在 .env 中配置 GITHUB_TOKEN 再进行 Fork 操作。"
         } else if isOwnRepository {
             actionErrorMessage = "这是你自己的仓库，无需 Fork。"
         } else {
@@ -952,7 +957,9 @@ struct RepoDetailView: View {
     }
 
     private func loadReadme() async {
+        guard readmeDocument == nil else { return }
         isLoadingReadme = true
+        defer { isLoadingReadme = false }
         readmeError = nil
         documentSwitchError = nil
         do {
@@ -960,23 +967,18 @@ struct RepoDetailView: View {
                 owner: repository.owner.login,
                 repo: repository.name
             )
+            try Task.checkCancellation()
             if let doc {
-                let parsed = MarkdownParser.parse(
+                let parsed = await MarkdownParser.parse(
                     doc.markdown,
                     rawBaseURL: doc.rawBaseURL,
                     webBaseURL: doc.webBaseURL
                 )
-                let key = normalizedDocKey(doc.path ?? doc.name ?? "README.md")
-                documentCache[key] = (document: doc, blocks: parsed)
-                defaultDocumentKey = key
-                activeDocumentKey = key
+                try Task.checkCancellation()
+                documentCache[.defaultReadme] = (document: doc, blocks: parsed)
+                activeDocumentKey = .defaultReadme
                 readmeDocument = doc
                 readmeBlocks = parsed
-            } else {
-                readmeDocument = nil
-                readmeBlocks = []
-                defaultDocumentKey = nil
-                activeDocumentKey = nil
             }
         } catch is CancellationError {
             return
@@ -985,17 +987,16 @@ struct RepoDetailView: View {
         } catch {
             readmeError = "暂时无法加载 README。"
         }
-        isLoadingReadme = false
     }
 
     private func handleReadmeLink(_ url: URL) -> OpenURLAction.Result {
+        guard let scheme = url.scheme?.lowercased(), ["https", "http", "mailto"].contains(scheme) else {
+            return .discarded
+        }
         guard let target = extractInRepoMarkdownTarget(from: url) else {
             return .systemAction
         }
-        switchTask?.cancel()
-        switchTask = Task {
-            await switchToMarkdownTarget(target)
-        }
+        switchDocument(to: target)
         return .handled
     }
 
@@ -1004,119 +1005,85 @@ struct RepoDetailView: View {
         guard let host = normalized.host?.lowercased() else { return nil }
         let components = normalized.pathComponents
 
-        if host == "github.com" {
-            guard components.count >= 3,
-                  components[1].caseInsensitiveCompare(repository.owner.login) == .orderedSame,
-                  components[2].caseInsensitiveCompare(repository.name) == .orderedSame
-            else {
-                return nil
-            }
+        guard components.count >= 3,
+              components[1].caseInsensitiveCompare(repository.owner.login) == .orderedSame,
+              components[2].caseInsensitiveCompare(repository.name) == .orderedSame
+        else { return nil }
 
-            if components.count >= 6, components[3] == "blob" || components[3] == "raw" {
-                let ref = components[4]
-                let filePath = components[5...].joined(separator: "/")
-                if isMarkdownPath(filePath) {
-                    return .file(path: filePath, ref: ref)
-                }
-            }
-
-            if isViewingAlternateDocument,
-               components.count == 3 || (components.count == 5 && components[3] == "tree") {
+        let referenceIndex: Int
+        switch host {
+        case "github.com":
+            if isViewingAlternateDocument, components.count == 3 ||
+                (components.count == 5 && components[3] == "tree" && components[4] == resolvedDefaultBranch) {
                 return .defaultReadme
             }
-        } else if host == "raw.githubusercontent.com" {
-            guard components.count >= 5,
-                  components[1].caseInsensitiveCompare(repository.owner.login) == .orderedSame,
-                  components[2].caseInsensitiveCompare(repository.name) == .orderedSame
-            else {
-                return nil
-            }
-
-            let ref = components[3]
-            let filePath = components[4...].joined(separator: "/")
-            if isMarkdownPath(filePath) {
-                return .file(path: filePath, ref: ref)
-            }
+            guard components.count >= 6, ["blob", "raw"].contains(components[3]) else { return nil }
+            referenceIndex = 4
+        case "raw.githubusercontent.com":
+            guard components.count >= 5 else { return nil }
+            referenceIndex = 3
+        default:
+            return nil
         }
 
-        return nil
+        let tail = components[referenceIndex...].joined(separator: "/")
+        let ref: String
+        if let branch = resolvedDefaultBranch, tail.hasPrefix(branch + "/") {
+            ref = branch
+        } else {
+            ref = components[referenceIndex]
+        }
+        let path = String(tail.dropFirst(ref.count + 1))
+        guard ["md", "markdown"].contains(normalized.pathExtension.lowercased()) else { return nil }
+        if ref == resolvedDefaultBranch, path == documentCache[.defaultReadme]?.document.path {
+            return .defaultReadme
+        }
+        return .file(path: path, ref: ref)
     }
 
-    private func switchToMarkdownTarget(_ target: InRepoMarkdownTarget) async {
-        switch target {
-        case .defaultReadme:
-            documentSwitchError = nil
-            if let defaultDocumentKey, let cached = documentCache[defaultDocumentKey] {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    readmeDocument = cached.document
-                    readmeBlocks = cached.blocks
-                    activeDocumentKey = defaultDocumentKey
-                }
-            } else {
-                await loadReadme()
-            }
+    private func switchDocument(to target: InRepoMarkdownTarget) {
+        switchTask?.cancel()
+        documentSwitchError = nil
+        isSwitchingDocument = false
+        guard target != activeDocumentKey else { return }
+        if let cached = documentCache[target] {
+            displayDocument(cached.document, blocks: cached.blocks, target: target)
+            return
+        }
 
-        case .file(let path, let ref):
-            let cacheKey = normalizedDocKey(path)
-            if activeDocumentKey == cacheKey {
-                documentSwitchError = nil
-                return
-            }
-
-            if let cached = documentCache[cacheKey] {
-                documentSwitchError = nil
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    readmeDocument = cached.document
-                    readmeBlocks = cached.blocks
-                    activeDocumentKey = cacheKey
-                }
-                return
-            }
-
-            isSwitchingDocument = true
-            documentSwitchError = nil
-            defer { isSwitchingDocument = false }
-
+        guard case .file(let path, let ref) = target else { return }
+        isSwitchingDocument = true
+        switchTask = Task {
+            defer { if !Task.isCancelled { isSwitchingDocument = false } }
             do {
-                guard let doc = try await GitHubAPIService.shared.fetchMarkdownFile(
+                let doc = try await GitHubAPIService.shared.fetchMarkdownFile(
                     owner: repository.owner.login,
                     repo: repository.name,
                     path: path,
                     ref: ref
-                ) else {
-                    documentSwitchError = "未能解析目标文档内容。"
-                    return
-                }
+                )
                 try Task.checkCancellation()
-
-                let parsed = MarkdownParser.parse(
+                let parsed = await MarkdownParser.parse(
                     doc.markdown,
                     rawBaseURL: doc.rawBaseURL,
                     webBaseURL: doc.webBaseURL
                 )
-                documentCache[cacheKey] = (document: doc, blocks: parsed)
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    readmeDocument = doc
-                    readmeBlocks = parsed
-                    activeDocumentKey = cacheKey
-                }
-            } catch is CancellationError {
-                return
-            } catch let error as GitHubAPIError {
-                documentSwitchError = error.errorDescription
+                try Task.checkCancellation()
+                documentCache[target] = (document: doc, blocks: parsed)
+                displayDocument(doc, blocks: parsed, target: target)
             } catch {
-                documentSwitchError = "暂时无法切换文档。"
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
+                documentSwitchError = error.localizedDescription
             }
         }
     }
 
-    private func isMarkdownPath(_ path: String) -> Bool {
-        let lower = path.lowercased()
-        return lower.hasSuffix(".md") || lower.hasSuffix(".markdown")
-    }
-
-    private func normalizedDocKey(_ path: String) -> String {
-        path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+    private func displayDocument(_ doc: ReadmeDocument, blocks: [MarkdownBlock], target: InRepoMarkdownTarget) {
+        withAnimation(.easeInOut(duration: 0.18)) {
+            readmeDocument = doc
+            readmeBlocks = blocks
+            activeDocumentKey = target
+        }
     }
 
     private func copyRepoName() {

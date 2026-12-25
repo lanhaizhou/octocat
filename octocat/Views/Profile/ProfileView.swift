@@ -21,6 +21,7 @@ struct ProfileView: View {
     @State private var selectedActivityRepository: Repository?
 
     @Environment(StarStore.self) private var starStore
+    @Environment(RepoInteractionStore.self) private var interactionStore
     @Environment(BrowsingHistoryStore.self) private var historyStore
     @Environment(AppearanceStore.self) private var appearanceStore
     @Environment(\.openURL) private var openURL
@@ -67,7 +68,7 @@ struct ProfileView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("将清理浏览记录与本地图片缓存，不影响已保存的 Star 与封面设置。")
+            Text("将清理浏览记录、网络缓存和仓库更新日期，不影响已保存的 Star 与封面设置。")
         }
         .onChange(of: isShowingSidebar) { _, isShowing in
             if isShowing {
@@ -76,6 +77,7 @@ struct ProfileView: View {
         }
         .task {
             viewModel.loadInitialIfNeeded()
+            await starStore.syncFromGitHubIfNeeded()
         }
         .onChange(of: viewModel.selectedTab) { _, newTab in
             if newTab == .activity {
@@ -85,26 +87,6 @@ struct ProfileView: View {
     }
 
     // MARK: - Computed Helpers
-
-    private var displayedStarredRepositories: [Repository] {
-        starStore.hasSyncedFromGitHub ? starStore.repositories : viewModel.starredRepositories
-    }
-
-    private var topLanguages: [String] {
-        var counts: [String: Int] = [:]
-        for repo in viewModel.repositories {
-            if let lang = repo.language?.trimmingCharacters(in: .whitespacesAndNewlines), !lang.isEmpty {
-                counts[lang, default: 0] += 1
-            }
-        }
-        return counts
-            .sorted { lhs, rhs in
-                if lhs.value != rhs.value { return lhs.value > rhs.value }
-                return lhs.key < rhs.key
-            }
-            .prefix(3)
-            .map(\.key)
-    }
 
     private var sheetShape: UnevenRoundedRectangle {
         UnevenRoundedRectangle(
@@ -340,8 +322,8 @@ struct ProfileView: View {
                 }
                 .buttonStyle(.plain)
 
-                if viewModel.totalReceivedStars > 0 {
-                    inlineStat(value: viewModel.totalReceivedStars, label: "Star")
+                if viewModel.receivedStars.count > 0 {
+                    inlineStat(value: viewModel.receivedStars.count, label: viewModel.receivedStars.isPartial ? "Star（部分）" : "Star")
                 }
 
                 Spacer(minLength: 0)
@@ -419,7 +401,7 @@ struct ProfileView: View {
 
     @ViewBuilder
     private func metadataTags(user: GitHubUser) -> some View {
-        let languages = topLanguages
+        let languages = viewModel.topLanguages
         let hasAny = !languages.isEmpty
             || user.cleanCompany != nil
             || user.blogDisplayText != nil
@@ -481,7 +463,7 @@ struct ProfileView: View {
     private var contentSheet: some View {
         let displayedRepos = viewModel.selectedTab == .repositories
             ? viewModel.repositories
-            : displayedStarredRepositories
+            : starStore.repositories
 
         return VStack(spacing: 0) {
             VStack(spacing: 0) {
@@ -600,7 +582,7 @@ struct ProfileView: View {
         case .repositories:
             return viewModel.repositories.count
         case .starred:
-            return displayedStarredRepositories.count
+            return starStore.repositories.count
         case .activity:
             return viewModel.hasLoadedActivities ? viewModel.activities.count : nil
         }
@@ -619,7 +601,7 @@ struct ProfileView: View {
                 } label: {
                     VStack(spacing: 6) {
                         HStack(alignment: .firstTextBaseline, spacing: 3) {
-                            Text(tab.title)
+                            Text(tab == .repositories ? "我的仓库" : tab.title)
                                 .font(.system(size: 15, weight: isSelected ? .semibold : .regular))
                                 .foregroundStyle(isSelected ? Color.primary : Color.secondary)
                             if let count {
@@ -729,8 +711,8 @@ struct ProfileView: View {
                         isShowingBrowsingHistory = true
                     } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: "clock")
-                                .font(.system(size: 15, weight: .medium))
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.system(size: 16, weight: .regular))
                                 .foregroundStyle(.primary)
                                 .frame(width: 22)
                             Text("浏览记录")
@@ -756,8 +738,8 @@ struct ProfileView: View {
                     // 2. Inline Appearance Mode Switcher
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 12) {
-                            Image(systemName: "circle.lefthalf.filled")
-                                .font(.system(size: 15, weight: .medium))
+                            Image(systemName: "paintbrush")
+                                .font(.system(size: 16, weight: .regular))
                                 .foregroundStyle(.primary)
                                 .frame(width: 22)
                             Text("外观模式")
@@ -811,8 +793,8 @@ struct ProfileView: View {
                         isShowingClearCacheAlert = true
                     } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: "trash")
-                                .font(.system(size: 15, weight: .medium))
+                            Image(systemName: "xmark.bin")
+                                .font(.system(size: 16, weight: .regular))
                                 .foregroundStyle(.primary)
                                 .frame(width: 22)
                             Text("清除缓存")
@@ -842,17 +824,6 @@ struct ProfileView: View {
             }
 
             Spacer(minLength: 0)
-
-            Divider().opacity(0.4)
-
-            HStack {
-                Text("Octocat · v1.0")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.tertiary)
-                Spacer()
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 14)
         }
         .frame(width: 272)
         .frame(maxHeight: .infinity)
@@ -870,21 +841,7 @@ struct ProfileView: View {
 
     private func calculateCacheSize() -> String {
         var totalBytes: Int64 = Int64(URLCache.shared.currentDiskUsage + URLCache.shared.currentMemoryUsage)
-        totalBytes += historyStore.storageByteCount
-
-        let fm = FileManager.default
-        let tempDir = fm.temporaryDirectory
-        if let enumerator = fm.enumerator(
-            at: tempDir,
-            includingPropertiesForKeys: [.fileSizeKey],
-            options: [.skipsHiddenFiles]
-        ) {
-            for case let fileURL as URL in enumerator {
-                if let size = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize {
-                    totalBytes += Int64(size)
-                }
-            }
-        }
+        totalBytes += historyStore.storageByteCount + interactionStore.commitDateStorageBytes
 
         if totalBytes < 1024 && historyStore.entries.isEmpty {
             return "0 KB"
@@ -898,15 +855,8 @@ struct ProfileView: View {
 
     private func clearLocalCache() {
         historyStore.clear()
+        interactionStore.clearCommitDateCache()
         URLCache.shared.removeAllCachedResponses()
-
-        let fm = FileManager.default
-        let tempDir = fm.temporaryDirectory
-        if let contents = try? fm.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: nil) {
-            for itemURL in contents {
-                try? fm.removeItem(at: itemURL)
-            }
-        }
 
         cacheSizeText = calculateCacheSize()
         withAnimation(.easeInOut(duration: 0.15)) {

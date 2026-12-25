@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 enum GitHubAPIError: LocalizedError, Sendable {
@@ -14,15 +15,15 @@ enum GitHubAPIError: LocalizedError, Sendable {
         case .invalidURL:
             return "请求地址无效，请检查搜索关键词。"
         case .unauthorized:
-            return "GitHub Token 无效或已过期（401），请检查 .env 中的 GITHUB_TOKEN 配置。"
+            return "GitHub Token 无效或已过期（401），请检查 .env 中的 GITHUB_TOKEN。"
         case .insufficientPermissions:
-            return "当前 GITHUB_TOKEN 缺少 Star 写权限（403）。请在 GitHub 中为 Fine-Grained Token 开启 Account permissions → Starring (Read and write)，或使用含 public_repo 权限的 Classic Token。"
+            return "GitHub 拒绝了请求（403），请检查账号及 Token 的访问权限。"
         case .rateLimited(let resetDate):
-            if let resetDate {
+            if let resetDate, resetDate > .now, resetDate <= Date.distantFuture {
                 let minutes = max(1, Int(ceil(resetDate.timeIntervalSinceNow / 60)))
-                return "已触发 GitHub 匿名访问频率限制（403），约 \(minutes) 分钟后恢复。可在 .env 中配置 GITHUB_TOKEN 解除限流。"
+                return "已触发 GitHub 访问频率限制，请约 \(minutes) 分钟后重试。"
             }
-            return "已触发 GitHub 访问频率限制（403），请稍后再试，或在 .env 中配置 GITHUB_TOKEN。"
+            return "已触发 GitHub 访问频率限制，请稍后重试。"
         case .httpError(let statusCode):
             return "GitHub 服务暂时不可用（HTTP \(statusCode)），请稍后重试。"
         case .decodingError:
@@ -38,21 +39,28 @@ enum GitHubAPIError: LocalizedError, Sendable {
     }
 }
 
+struct ReceivedStars: Sendable {
+    let count: Int
+    let isPartial: Bool
+}
+
 struct GitHubAPIService: Sendable {
-    /// GitHub Personal Access Token（如 `ghp_xxx` 或 `github_pat_xxx`），从项目根目录的 `.env` 读取 `GITHUB_TOKEN`
-    /// 留空时使用匿名公共 API（每小时约 60 次请求，搜索接口每分钟 10 次）
-    static let githubToken: String = AppEnvironment.value(for: "GITHUB_TOKEN") ?? ""
-
-    static var hasToken: Bool {
-        !githubToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
     static let shared = GitHubAPIService()
 
     private let session: URLSession
+    private let githubToken: String
+    let cacheScope: String
+    var hasToken: Bool { !githubToken.isEmpty }
 
-    init(session: URLSession = .shared) {
+    init(
+        session: URLSession = .shared,
+        token: String? = AppEnvironment.value(for: "GITHUB_TOKEN") ?? ProcessInfo.processInfo.environment["GITHUB_TOKEN"]
+    ) {
         self.session = session
+        let trimmed = token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        githubToken = trimmed
+        // 保留原有本机收藏，按凭据隔离远端缓存。Token 本身不写入偏好设置。
+        cacheScope = trimmed.isEmpty ? "" : "." + Data(SHA256.hash(data: Data(trimmed.utf8))).base64EncodedString()
     }
 
     func searchRepositories(
@@ -74,11 +82,16 @@ struct GitHubAPIService: Sendable {
             URLQueryItem(name: "per_page", value: "\(perPage)")
         ]
 
+        // GitHub 将查询串里的裸加号当成空格，例如 C++。
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = components.url else {
             throw GitHubAPIError.invalidURL
         }
 
-        let data = try await performRequest(url: url)
+        let data = try await performRequest(
+            url: url,
+            cachePolicy: bypassCache ? .reloadIgnoringLocalCacheData : .useProtocolCachePolicy
+        )
         do {
             return try JSONDecoder().decode(GitHubSearchResponse.self, from: data)
         } catch {
@@ -96,16 +109,10 @@ struct GitHubAPIService: Sendable {
             throw GitHubAPIError.invalidURL
         }
 
-        let data = try await performRequest(url: url)
-        let response = try JSONDecoder().decode(GitHubReadmeResponse.self, from: data)
-        return response.decodedText.map {
-            ReadmeDocument(
-                name: response.name,
-                path: response.path,
-                markdown: $0,
-                rawBaseURL: response.rawBaseURL,
-                webBaseURL: response.webBaseURL
-            )
+        do {
+            return try await fetchDocument(url: url)
+        } catch GitHubAPIError.httpError(statusCode: 404) {
+            return nil
         }
     }
 
@@ -114,43 +121,35 @@ struct GitHubAPIService: Sendable {
         repo: String,
         path: String,
         ref: String? = nil
-    ) async throws -> ReadmeDocument? {
+    ) async throws -> ReadmeDocument {
         let cleanPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !cleanPath.isEmpty else {
-            throw GitHubAPIError.invalidURL
+        guard !cleanPath.isEmpty else { throw GitHubAPIError.invalidURL }
+
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "api.github.com"
+        components.path = "/repos/\(owner)/\(repo)/contents/\(cleanPath)"
+        if let ref, !ref.isEmpty {
+            components.queryItems = [URLQueryItem(name: "ref", value: ref)]
+            components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         }
+        guard let url = components.url else { throw GitHubAPIError.invalidURL }
+        return try await fetchDocument(url: url)
+    }
 
-        func requestDocument(withRef queryRef: String?) async throws -> ReadmeDocument? {
-            var components = URLComponents()
-            components.scheme = "https"
-            components.host = "api.github.com"
-            components.path = "/repos/\(owner)/\(repo)/contents/\(cleanPath)"
-            if let queryRef, !queryRef.isEmpty {
-                components.queryItems = [URLQueryItem(name: "ref", value: queryRef)]
-            }
-
-            guard let url = components.url else {
-                throw GitHubAPIError.invalidURL
-            }
-
-            let data = try await performRequest(url: url)
-            let response = try JSONDecoder().decode(GitHubReadmeResponse.self, from: data)
-            return response.decodedText.map {
-                ReadmeDocument(
-                    name: response.name,
-                    path: response.path,
-                    markdown: $0,
-                    rawBaseURL: response.rawBaseURL,
-                    webBaseURL: response.webBaseURL
-                )
-            }
+    private func fetchDocument(url: URL) async throws -> ReadmeDocument {
+        let data = try await performRequest(url: url)
+        guard let response = try? JSONDecoder().decode(GitHubReadmeResponse.self, from: data),
+              let markdown = response.decodedText else {
+            throw GitHubAPIError.decodingError
         }
-
-        do {
-            return try await requestDocument(withRef: ref)
-        } catch GitHubAPIError.httpError(statusCode: 404) where ref != nil {
-            return try await requestDocument(withRef: nil)
-        }
+        return ReadmeDocument(
+            name: response.name,
+            path: response.path,
+            markdown: markdown,
+            rawBaseURL: response.rawBaseURL,
+            webBaseURL: response.webBaseURL
+        )
     }
 
     func fetchCurrentUser() async throws -> GitHubUser {
@@ -226,7 +225,7 @@ struct GitHubAPIService: Sendable {
         }
     }
 
-    func fetchUserRepositoryStarSum(username: String, page: Int, perPage: Int = 100) async throws -> Int {
+    private func fetchUserRepositoryStarSum(username: String, page: Int, perPage: Int) async throws -> (stars: Int, count: Int) {
         var components = URLComponents()
         components.scheme = "https"
         components.host = "api.github.com"
@@ -245,7 +244,7 @@ struct GitHubAPIService: Sendable {
         let data = try await performRequest(url: url)
         do {
             let entries = try JSONDecoder().decode([RepositoryStarEntry].self, from: data)
-            return entries.reduce(0) { $0 + $1.stargazersCount }
+            return (entries.reduce(0) { $0 + $1.stargazersCount }, entries.count)
         } catch {
             throw GitHubAPIError.decodingError
         }
@@ -256,13 +255,14 @@ struct GitHubAPIService: Sendable {
         publicReposCount: Int,
         firstPageRepos: [Repository],
         firstPageSize: Int
-    ) async -> Int {
+    ) async -> ReceivedStars {
         let firstPageSum = firstPageRepos.reduce(0) { $0 + $1.stargazersCount }
+        let firstPage = ReceivedStars(count: firstPageSum, isPartial: publicReposCount > firstPageRepos.count)
         guard publicReposCount > firstPageRepos.count,
               firstPageRepos.count >= firstPageSize,
               firstPageSize > 0
         else {
-            return firstPageSum
+            return firstPage
         }
 
         if publicReposCount > 1_000 {
@@ -273,34 +273,34 @@ struct GitHubAPIService: Sendable {
                 perPage: 100
             ) {
                 let searchSum = searchResponse.items.reduce(0) { $0 + $1.stargazersCount }
-                return max(firstPageSum, searchSum)
+                return ReceivedStars(count: max(firstPageSum, searchSum), isPartial: true)
             }
-            return firstPageSum
+            return firstPage
         }
 
         let totalPages = min((publicReposCount + firstPageSize - 1) / firstPageSize, 10)
-        guard totalPages >= 2 else { return firstPageSum }
+        guard totalPages >= 2 else { return firstPage }
 
         let service = self
-        let remainingSum = await withTaskGroup(of: Int.self) { group in
+        return await withTaskGroup(of: (Int, Int).self) { group in
             for page in 2...totalPages {
                 group.addTask {
                     (try? await service.fetchUserRepositoryStarSum(
                         username: username,
                         page: page,
                         perPage: firstPageSize
-                    )) ?? 0
+                    )) ?? (0, 0)
                 }
             }
 
-            var sum = 0
-            for await pageSum in group {
+            var sum = firstPageSum
+            var count = firstPageRepos.count
+            for await (pageSum, pageCount) in group {
                 sum += pageSum
+                count += pageCount
             }
-            return sum
+            return ReceivedStars(count: sum, isPartial: count < publicReposCount)
         }
-
-        return firstPageSum + remainingSum
     }
 
     func fetchUserStarredRepositories(username: String, perPage: Int = 30) async throws -> [Repository] {
@@ -347,6 +347,7 @@ struct GitHubAPIService: Sendable {
     }
 
     func fetchAllAuthenticatedUserStarredRepositories(maxPages: Int = 5) async throws -> [Repository] {
+        guard maxPages > 0 else { return [] }
         let perPage = 100
         var all: [Repository] = []
         var seenIDs: Set<Int> = []
@@ -456,6 +457,41 @@ struct GitHubAPIService: Sendable {
         }
     }
 
+    func fetchLatestCommitDate(owner: String, repo: String) async throws -> Date? {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "api.github.com"
+        components.path = "/repos/\(owner)/\(repo)/commits"
+        components.queryItems = [URLQueryItem(name: "per_page", value: "1")]
+
+        guard let url = components.url else {
+            throw GitHubAPIError.invalidURL
+        }
+
+        let data = try await performRequest(url: url)
+        let entries: [GitHubCommitEntry]
+        do {
+            entries = try JSONDecoder().decode([GitHubCommitEntry].self, from: data)
+        } catch {
+            throw GitHubAPIError.decodingError
+        }
+        guard let commit = entries.first?.commit else { return nil }
+        return Repository.parseISO8601(commit.committer?.date) ?? Repository.parseISO8601(commit.author?.date)
+    }
+
+    private struct GitHubCommitEntry: Decodable, Sendable {
+        struct Commit: Decodable, Sendable {
+            struct Signature: Decodable, Sendable {
+                let date: String?
+            }
+
+            let committer: Signature?
+            let author: Signature?
+        }
+
+        let commit: Commit
+    }
+
     func fetchRepository(fullName: String) async throws -> Repository {
         let parts = fullName.split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else {
@@ -551,9 +587,14 @@ struct GitHubAPIService: Sendable {
         }
     }
 
-    private func performRequest(url: URL, method: String = "GET", body: Data? = nil) async throws -> Data {
+    private func performRequest(
+        url: URL,
+        method: String = "GET",
+        body: Data? = nil,
+        cachePolicy: URLRequest.CachePolicy = .reloadIgnoringLocalCacheData
+    ) async throws -> Data {
         var request = URLRequest(url: url)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.cachePolicy = cachePolicy
         request.httpMethod = method
         request.timeoutInterval = 20
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -566,9 +607,8 @@ struct GitHubAPIService: Sendable {
             request.setValue("0", forHTTPHeaderField: "Content-Length")
         }
 
-        let trimmedToken = Self.githubToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedToken.isEmpty {
-            request.setValue("Bearer \(trimmedToken)", forHTTPHeaderField: "Authorization")
+        if hasToken {
+            request.setValue("Bearer \(githubToken)", forHTTPHeaderField: "Authorization")
         }
 
         let data: Data
@@ -619,8 +659,12 @@ struct GitHubAPIService: Sendable {
     }
 
     private func parseRateLimitResetDate(from response: HTTPURLResponse) -> Date? {
+        if let retry = response.value(forHTTPHeaderField: "Retry-After"),
+           let seconds = TimeInterval(retry), seconds.isFinite, seconds >= 0 {
+            return Date.now.addingTimeInterval(seconds)
+        }
         guard let resetHeader = response.value(forHTTPHeaderField: "X-RateLimit-Reset"),
-              let timestamp = TimeInterval(resetHeader)
+              let timestamp = TimeInterval(resetHeader), timestamp.isFinite
         else {
             return nil
         }

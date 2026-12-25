@@ -89,10 +89,6 @@ struct Repository: Identifiable, Codable, Hashable, Sendable {
         Self.formatCount(stargazersCount)
     }
 
-    var formattedForks: String {
-        Self.formatCount(forksCount)
-    }
-
     var isFork: Bool {
         fork ?? false
     }
@@ -111,7 +107,7 @@ struct Repository: Identifiable, Codable, Hashable, Sendable {
 
     var formattedPushedDate: String? {
         if let dateText = Self.formattedDayString(date: pushedDate, raw: pushedAt) {
-            return "最近 Push \(dateText)"
+            return "更新于 \(dateText)"
         }
         if let dateText = Self.formattedDayString(date: updatedDate, raw: updatedAt) {
             return "更新于 \(dateText)"
@@ -119,12 +115,21 @@ struct Repository: Identifiable, Codable, Hashable, Sendable {
         return nil
     }
 
+    private static let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .autoupdatingCurrent
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
+    static func formattedDay(_ date: Date) -> String {
+        dayFormatter.string(from: date)
+    }
+
     private static func formattedDayString(date: Date?, raw: String?) -> String? {
         if let date {
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.dateFormat = "yyyy-MM-dd"
-            return formatter.string(from: date)
+            return formattedDay(date)
         }
         guard let raw, raw.count >= 10 else { return nil }
         let prefix = String(raw.prefix(10))
@@ -133,13 +138,7 @@ struct Repository: Identifiable, Codable, Hashable, Sendable {
 
     static func parseISO8601(_ value: String?) -> Date? {
         guard let value else { return nil }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        if let date = formatter.date(from: value) {
-            return date
-        }
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: value)
+        return try? Date.ISO8601FormatStyle(includingFractionalSeconds: value.contains(".")).parse(value)
     }
 
     // MARK: - Feed Cover Layout Metadata

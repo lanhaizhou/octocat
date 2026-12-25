@@ -8,7 +8,7 @@ struct UserActivityTimelineView: View {
 
     var body: some View {
         LazyVStack(spacing: 0) {
-            ForEach(Array(activities.enumerated()), id: \.element.id) { index, item in
+            ForEach(activities.enumerated(), id: \.element.id) { index, item in
                 timelineRow(
                     item: item,
                     isFirst: index == 0,
@@ -156,6 +156,7 @@ struct UserActivityTimelineView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(loadingRepositoryFullName != nil)
     }
 
     private func actorAvatar(url: URL?, login: String) -> some View {

@@ -14,7 +14,17 @@ enum RepoInteractionError: LocalizedError, Sendable {
 
 @Observable
 final class RepoInteractionStore {
-    private static let forkedStorageKey = "octocat.forked.repositories.v1"
+    private let forkedStorageKey: String
+    private static let commitDateStorageKey = "octocat.repo.commitdates.v1"
+    private static let commitDateTTL: TimeInterval = 24 * 60 * 60
+    private static let commitDateRetention: TimeInterval = 7 * 24 * 60 * 60
+
+    private struct CachedCommitDate: Codable {
+        let date: Date?
+        let cachedAt: Date
+        // 兼容旧版失败记录，其中的日期只用于展示，不能跳过下次请求。
+        var failed: Bool? = nil
+    }
 
     private(set) var detailedRepositories: [Int: Repository] = [:]
     private(set) var watchStates: [Int: RepoWatchState] = [:]
@@ -26,11 +36,16 @@ final class RepoInteractionStore {
     private(set) var pendingForkRepoIDs: Set<Int> = []
 
     private var recentlyForkedAt: [Int: Date] = [:]
+    private var commitDateCache: [Int: CachedCommitDate] = [:]
     private let apiService: GitHubAPIService
+    private let defaults: UserDefaults
 
-    init(apiService: GitHubAPIService = .shared) {
+    init(apiService: GitHubAPIService = .shared, defaults: UserDefaults = .standard) {
         self.apiService = apiService
-        loadForkedFromUserDefaults()
+        self.defaults = defaults
+        forkedStorageKey = "octocat.forked.repositories.v1" + apiService.cacheScope
+        if apiService.hasToken { loadForkedFromUserDefaults() }
+        loadCommitDatesFromUserDefaults()
     }
 
     // MARK: - Read Helpers
@@ -64,6 +79,13 @@ final class RepoInteractionStore {
         detailedRepositories[repository.id]?.defaultBranch ?? repository.defaultBranch
     }
 
+    func latestUpdateText(for repository: Repository) -> String? {
+        if let date = commitDateCache[repository.id]?.date {
+            return "更新于 \(Repository.formattedDay(date))"
+        }
+        return (detailedRepositories[repository.id] ?? repository).formattedPushedDate
+    }
+
     func isUpdatingWatch(_ repository: Repository) -> Bool {
         pendingWatchRepoIDs.contains(repository.id)
     }
@@ -72,30 +94,53 @@ final class RepoInteractionStore {
         pendingForkRepoIDs.contains(repository.id)
     }
 
+    var commitDateStorageBytes: Int64 {
+        Int64(defaults.data(forKey: Self.commitDateStorageKey)?.count ?? 0)
+    }
+
+    func clearCommitDateCache() {
+        commitDateCache.removeAll()
+        defaults.removeObject(forKey: Self.commitDateStorageKey)
+    }
+
     // MARK: - Sync & Mutations
 
     func refreshState(for repository: Repository) async -> Repository? {
+        let watchBeforeRefresh = watchStates[repository.id]
+        let wasUpdatingWatch = isUpdatingWatch(repository)
+        let forkBeforeRefresh = recentlyForkedAt[repository.id]
         async let detailTask = try? apiService.fetchRepository(fullName: repository.fullName)
+        async let latestCommitTask: Void = fetchLatestCommitDateIfNeeded(for: repository)
 
-        if GitHubAPIService.hasToken {
+        if apiService.hasToken {
             async let subscriptionTask = try? apiService.fetchRepositorySubscription(
                 owner: repository.owner.login,
                 repo: repository.name
             )
             async let loginTask = resolveCurrentUserLogin()
 
-            let (fetchedDetail, fetchedWatchState, resolvedLogin) = await (
+            let (fetchedDetail, fetchedWatchState, resolvedLogin, _) = await (
                 detailTask,
                 subscriptionTask,
-                loginTask
+                loginTask,
+                latestCommitTask
             )
 
             guard !Task.isCancelled else { return fetchedDetail }
 
+            // 详情页加载期间，用户可能已经完成一次订阅或 Fork 操作。
+            let watchUnchanged = !wasUpdatingWatch && !isUpdatingWatch(repository)
+                && watchBeforeRefresh == watchStates[repository.id]
             if let fetchedDetail {
-                recordAuthoritativeDetail(fetchedDetail, for: repository.id)
+                detailedRepositories[repository.id] = fetchedDetail
+                if watchUnchanged, let subscribers = fetchedDetail.subscribersCount {
+                    watcherCounts[repository.id] = subscribers
+                }
+                if !isForking(repository), forkBeforeRefresh == recentlyForkedAt[repository.id] {
+                    forkCounts[repository.id] = fetchedDetail.forksCount
+                }
             }
-            if let fetchedWatchState, !pendingWatchRepoIDs.contains(repository.id) {
+            if watchUnchanged, let fetchedWatchState {
                 watchStates[repository.id] = fetchedWatchState
             }
             if let resolvedLogin,
@@ -105,10 +150,10 @@ final class RepoInteractionStore {
 
             return fetchedDetail
         } else {
-            let fetchedDetail = await detailTask
+            let (fetchedDetail, _) = await (detailTask, latestCommitTask)
             guard !Task.isCancelled else { return fetchedDetail }
             if let fetchedDetail {
-                recordAuthoritativeDetail(fetchedDetail, for: repository.id)
+                detailedRepositories[repository.id] = fetchedDetail
             }
             return fetchedDetail
         }
@@ -179,14 +224,21 @@ final class RepoInteractionStore {
 
     // MARK: - Private Helpers
 
-    private func recordAuthoritativeDetail(_ detail: Repository, for id: Int) {
-        detailedRepositories[id] = detail
-        if !pendingWatchRepoIDs.contains(id), let subscribers = detail.subscribersCount {
-            watcherCounts[id] = subscribers
+    private func fetchLatestCommitDateIfNeeded(for repository: Repository) async {
+        if let cached = commitDateCache[repository.id],
+           cached.failed != true,
+           Date.now.timeIntervalSince(cached.cachedAt) < Self.commitDateTTL {
+            return
         }
-        if !pendingForkRepoIDs.contains(id) {
-            forkCounts[id] = detail.forksCount
-        }
+
+        // 失败或没有提交时保留旧日期和原始缓存时间，下次进入详情页重试。
+        guard let fetched = try? await apiService.fetchLatestCommitDate(
+            owner: repository.owner.login,
+            repo: repository.name
+        ), !Task.isCancelled else { return }
+
+        commitDateCache[repository.id] = CachedCommitDate(date: fetched, cachedAt: .now)
+        saveCommitDatesToUserDefaults()
     }
 
     private func resolveCurrentUserLogin() async -> String? {
@@ -215,7 +267,7 @@ final class RepoInteractionStore {
                     forkedRepositories[repository.id] = candidate
                     saveForkedToUserDefaults()
                 }
-            } else if candidate == nil {
+            } else {
                 if let recentDate = recentlyForkedAt[repository.id],
                    Date.now.timeIntervalSince(recentDate) < 60 {
                     return
@@ -231,7 +283,7 @@ final class RepoInteractionStore {
     }
 
     private func loadForkedFromUserDefaults() {
-        guard let data = UserDefaults.standard.data(forKey: Self.forkedStorageKey),
+        guard let data = defaults.data(forKey: forkedStorageKey),
               let decoded = try? JSONDecoder().decode([String: Repository].self, from: data)
         else {
             return
@@ -251,7 +303,34 @@ final class RepoInteractionStore {
             stringKeyed[String(sourceID)] = repo
         }
         if let data = try? JSONEncoder().encode(stringKeyed) {
-            UserDefaults.standard.set(data, forKey: Self.forkedStorageKey)
+            defaults.set(data, forKey: forkedStorageKey)
+        }
+    }
+
+    private func loadCommitDatesFromUserDefaults() {
+        guard let data = defaults.data(forKey: Self.commitDateStorageKey),
+              let decoded = try? JSONDecoder().decode([String: CachedCommitDate].self, from: data)
+        else {
+            return
+        }
+        var mapped: [Int: CachedCommitDate] = [:]
+        let cutoff = Date.now.addingTimeInterval(-Self.commitDateRetention)
+        for (key, entry) in decoded {
+            if let id = Int(key), entry.date != nil, entry.cachedAt > cutoff {
+                mapped[id] = entry
+            }
+        }
+        commitDateCache = mapped
+    }
+
+    private func saveCommitDatesToUserDefaults() {
+        let cutoff = Date.now.addingTimeInterval(-Self.commitDateRetention)
+        var stringKeyed: [String: CachedCommitDate] = [:]
+        for (id, entry) in commitDateCache where entry.cachedAt > cutoff {
+            stringKeyed[String(id)] = entry
+        }
+        if let data = try? JSONEncoder().encode(stringKeyed) {
+            defaults.set(data, forKey: Self.commitDateStorageKey)
         }
     }
 }

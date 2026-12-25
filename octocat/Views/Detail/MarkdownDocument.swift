@@ -86,7 +86,7 @@ enum MarkdownBlock: Identifiable, Sendable, Equatable {
 
 // MARK: - Parser
 
-struct MarkdownParser: Sendable {
+nonisolated struct MarkdownParser: Sendable {
     private enum Segment {
         case text(String)
         case code(language: String?, code: String)
@@ -98,11 +98,12 @@ struct MarkdownParser: Sendable {
         let linkURLString: String?
     }
 
+    @concurrent
     static func parse(
         _ rawMarkdown: String,
         rawBaseURL: URL? = nil,
         webBaseURL: URL? = nil
-    ) -> [MarkdownBlock] {
+    ) async -> [MarkdownBlock] {
         let normalized = rawMarkdown
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
@@ -169,7 +170,7 @@ struct MarkdownParser: Sendable {
         return blocks
     }
 
-    static func prepareInlineMarkdown(
+    private static func prepareInlineMarkdown(
         _ raw: String,
         webBaseURL: URL? = nil
     ) -> String {
@@ -447,12 +448,12 @@ struct MarkdownParser: Sendable {
         // Decode HTML entities
         text = decodeHTMLEntities(in: text)
 
-        // Restore protected inline code spans
-        for (idx, original) in placeholders.enumerated() {
-            text = text.replacingOccurrences(of: "\u{0000}CODE\(idx)\u{0000}", with: original)
+        // 一次恢复所有占位符，避免每个代码片段都扫描整篇文档。
+        guard !placeholders.isEmpty else { return text }
+        return replaceRegexWithClosure(pattern: "\u{0000}CODE([0-9]+)\u{0000}", in: text) { groups in
+            guard let index = Int(groups[1]), placeholders.indices.contains(index) else { return groups[0] }
+            return placeholders[index]
         }
-
-        return text
     }
 
     private static func protectInlineCodeSpans(in input: String, placeholders: inout [String]) -> String {
@@ -982,12 +983,15 @@ struct MarkdownParser: Sendable {
         return (alert, remaining)
     }
 
+    private static let taskItemRegex = try? NSRegularExpression(pattern: "^(\\s*)([-*+])\\s+\\[([ xX])\\]\\s+(.*)$")
+    private static let bulletItemRegex = try? NSRegularExpression(pattern: "^(\\s*)([-*+])\\s+(.*)$")
+    private static let orderedItemRegex = try? NSRegularExpression(pattern: "^(\\s*)(\\d+)[.)]\\s+(.*)$")
+
     private static func parseListLine(_ line: String) -> (indent: Int, kind: MarkdownListKind, text: String)? {
         let nsRange = NSRange(line.startIndex..<line.endIndex, in: line)
 
         // Task list item
-        if let regex = try? NSRegularExpression(pattern: "^(\\s*)([-*+])\\s+\\[([ xX])\\]\\s+(.*)$"),
-           let match = regex.firstMatch(in: line, range: nsRange),
+        if let match = taskItemRegex?.firstMatch(in: line, range: nsRange),
            let indentRange = Range(match.range(at: 1), in: line),
            let stateRange = Range(match.range(at: 3), in: line),
            let textRange = Range(match.range(at: 4), in: line) {
@@ -997,8 +1001,7 @@ struct MarkdownParser: Sendable {
         }
 
         // Bullet list item
-        if let regex = try? NSRegularExpression(pattern: "^(\\s*)([-*+])\\s+(.*)$"),
-           let match = regex.firstMatch(in: line, range: nsRange),
+        if let match = bulletItemRegex?.firstMatch(in: line, range: nsRange),
            let indentRange = Range(match.range(at: 1), in: line),
            let textRange = Range(match.range(at: 3), in: line) {
             let spaces = countIndentSpaces(String(line[indentRange]))
@@ -1006,8 +1009,7 @@ struct MarkdownParser: Sendable {
         }
 
         // Ordered list item
-        if let regex = try? NSRegularExpression(pattern: "^(\\s*)(\\d+)[.)]\\s+(.*)$"),
-           let match = regex.firstMatch(in: line, range: nsRange),
+        if let match = orderedItemRegex?.firstMatch(in: line, range: nsRange),
            let indentRange = Range(match.range(at: 1), in: line),
            let numberRange = Range(match.range(at: 2), in: line),
            let textRange = Range(match.range(at: 3), in: line) {
@@ -1086,6 +1088,7 @@ struct MarkdownParser: Sendable {
 
         for ch in trimmed {
             if escaped {
+                if ch != "|" { current.append("\\") }
                 current.append(ch)
                 escaped = false
             } else if ch == "\\" {
@@ -1097,6 +1100,7 @@ struct MarkdownParser: Sendable {
                 current.append(ch)
             }
         }
+        if escaped { current.append("\\") }
         cells.append(current.trimmingCharacters(in: .whitespaces))
         return cells
     }
@@ -1177,7 +1181,8 @@ struct MarkdownParser: Sendable {
             resolved = URL(string: trimmed, relativeTo: rawBaseURL)?.absoluteURL
         }
 
-        guard let url = resolved else { return nil }
+        guard let url = resolved, let scheme = url.scheme?.lowercased(),
+              ["http", "https"].contains(scheme), url.host != nil else { return nil }
         return rewriteGitHubBlobToRaw(url)
     }
 
@@ -1229,11 +1234,9 @@ struct MarkdownParser: Sendable {
             "david-dm.org",
             "coveralls.io",
             "badge.fury.io",
-            "img.shields.io",
-            "github.com/actions",
             "api.star-history.com"
         ]
-        if badgeHosts.contains(where: { hostLower.contains($0) }) {
+        if badgeHosts.contains(where: { hostLower == $0 || hostLower.hasSuffix("." + $0) }) {
             return true
         }
         if pathLower.contains("/badge") || pathLower.contains("/workflows/") {

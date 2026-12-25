@@ -74,14 +74,6 @@ struct GitHubUser: Identifiable, Codable, Hashable, Sendable {
         return URL(string: "https://\(text)")
     }
 
-    var joinedYearText: String? {
-        guard let createdAt else { return nil }
-        let formatter = ISO8601DateFormatter()
-        guard let date = formatter.date(from: createdAt) else { return nil }
-        let year = Calendar.current.component(.year, from: date)
-        return "\(year) 年加入 GitHub"
-    }
-
     private static func trimmedNonEmpty(_ value: String?) -> String? {
         guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty

@@ -7,13 +7,12 @@ import AppKit
 
 struct MarkdownView: View {
     let blocks: [MarkdownBlock]
-    let webBaseURL: URL?
 
     @Environment(\.openURL) private var openURL
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
+            ForEach(blocks.enumerated(), id: \.element.id) { index, block in
                 blockView(for: block, isFirst: index == 0)
             }
         }
@@ -98,7 +97,7 @@ struct MarkdownView: View {
                     .foregroundStyle(accentColor)
             }
 
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+            ForEach(lines.enumerated(), id: \.offset) { _, line in
                 inlineText(line)
                     .font(.system(size: 13.5))
                     .foregroundStyle(alert == nil ? .secondary : .primary)
@@ -187,7 +186,7 @@ struct MarkdownView: View {
         ScrollView(.horizontal, showsIndicators: true) {
             Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
                 GridRow {
-                    ForEach(Array(headers.enumerated()), id: \.offset) { col, header in
+                    ForEach(headers.enumerated(), id: \.offset) { col, header in
                         inlineText(header)
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(.primary)
@@ -199,11 +198,11 @@ struct MarkdownView: View {
                 }
                 .background(Color.primary.opacity(0.06))
 
-                ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
+                ForEach(rows.enumerated(), id: \.offset) { rowIndex, row in
                     Divider()
 
                     GridRow {
-                        ForEach(Array(row.enumerated()), id: \.offset) { col, cell in
+                        ForEach(row.enumerated(), id: \.offset) { col, cell in
                             inlineText(cell)
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(.primary)
@@ -329,7 +328,7 @@ struct MarkdownView: View {
         }
 
         return Group {
-            if let target = item.linkURL ?? (item.isBadgeOrSVG ? item.url : nil) {
+            if let target = item.linkURL {
                 Button {
                     openURL(target)
                 } label: {
@@ -404,14 +403,13 @@ struct MarkdownView: View {
     }
 
     private func styledInlineAttributedString(from raw: String) -> AttributedString {
-        let prepared = MarkdownParser.prepareInlineMarkdown(raw, webBaseURL: webBaseURL)
         guard var attributed = try? AttributedString(
-            markdown: prepared,
+            markdown: raw,
             options: AttributedString.MarkdownParsingOptions(
                 interpretedSyntax: .inlineOnlyPreservingWhitespace
             )
         ) else {
-            return AttributedString(prepared)
+            return AttributedString(raw)
         }
 
         for run in attributed.runs {
@@ -440,7 +438,7 @@ private struct MarkdownCodeBlockView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(language?.isEmpty == false ? language! : "code")
+                Text(language ?? "code")
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.secondary)
 

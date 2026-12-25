@@ -33,7 +33,7 @@ struct RankingView: View {
         .navigationTitle("热榜")
         #endif
         .task(id: viewModel.selectedDays) {
-            await viewModel.loadIfNeeded(for: viewModel.selectedDays)
+            await viewModel.loadIfNeeded(for: days)
         }
         .onChange(of: viewModel.selectedDays) { _, _ in
             scrollPosition.scrollTo(edge: .top)
@@ -91,9 +91,21 @@ struct RankingView: View {
         Group {
             if let repositories = viewModel.repositories(for: days) {
                 if repositories.isEmpty {
-                    ContentUnavailableView("暂无上榜项目", systemImage: "flame")
+                    ContentUnavailableView {
+                        Label("暂无上榜项目", systemImage: "flame")
+                    } description: {
+                        Text(viewModel.errorMessage(for: days) ?? "稍后再来看看")
+                    } actions: {
+                        Button("刷新") { Task { await viewModel.refresh(for: days) } }
+                    }
                 } else {
                     ScrollView {
+                        if let message = viewModel.errorMessage(for: days) {
+                            Label(message, systemImage: "exclamationmark.triangle")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding()
+                        }
                         LazyVStack(spacing: 0) {
                             ForEach(repositories.enumerated(), id: \.element.id) { index, repo in
                                 if index > 0 {
@@ -205,7 +217,7 @@ struct RankingView: View {
 
                     Spacer(minLength: 8)
 
-                    RepoStarButton(repository: repository, style: .card)
+                    RepoStarButton(repository: repository)
                 }
                 .padding(.top, hasDescription ? 2 : 0)
             }

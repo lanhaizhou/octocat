@@ -9,7 +9,7 @@ import AppKit
 struct UserProfileView: View {
     let route: UserProfileRoute
 
-    @State private var viewModel: UserProfileViewModel
+    @State private var viewModel: ProfileViewModel
     @State private var didCopyGitHubID = false
     @State private var selectedActivityRepository: Repository?
 
@@ -18,27 +18,11 @@ struct UserProfileView: View {
 
     init(route: UserProfileRoute) {
         self.route = route
-        self._viewModel = State(initialValue: UserProfileViewModel(login: route.login))
+        self._viewModel = State(initialValue: ProfileViewModel(login: route.login))
     }
 
     private var preset: ProfileCoverPreset {
         ProfileCoverPreset.preset(for: route.login)
-    }
-
-    private var topLanguages: [String] {
-        var counts: [String: Int] = [:]
-        for repo in viewModel.repositories {
-            if let lang = repo.language?.trimmingCharacters(in: .whitespacesAndNewlines), !lang.isEmpty {
-                counts[lang, default: 0] += 1
-            }
-        }
-        return counts
-            .sorted { lhs, rhs in
-                if lhs.value != rhs.value { return lhs.value > rhs.value }
-                return lhs.key < rhs.key
-            }
-            .prefix(3)
-            .map(\.key)
     }
 
     private var sheetShape: UnevenRoundedRectangle {
@@ -282,8 +266,8 @@ struct UserProfileView: View {
                 }
                 .buttonStyle(.plain)
 
-                if viewModel.totalReceivedStars > 0 {
-                    inlineStat(value: viewModel.totalReceivedStars, label: "Star")
+                if viewModel.receivedStars.count > 0 {
+                    inlineStat(value: viewModel.receivedStars.count, label: viewModel.receivedStars.isPartial ? "Star（部分）" : "Star")
                 }
 
                 Spacer(minLength: 0)
@@ -319,7 +303,7 @@ struct UserProfileView: View {
 
     @ViewBuilder
     private func metadataTags(user: GitHubUser) -> some View {
-        let languages = topLanguages
+        let languages = viewModel.topLanguages
         let hasAny = !languages.isEmpty
             || user.cleanCompany != nil
             || user.blogDisplayText != nil
@@ -379,7 +363,7 @@ struct UserProfileView: View {
     // MARK: - Content Sheet
 
     private var contentSheet: some View {
-        let displayedRepos = viewModel.displayedRepositories
+        let displayedRepos = viewModel.selectedTab == .repositories ? viewModel.repositories : viewModel.starredRepositories
 
         return VStack(spacing: 0) {
             VStack(spacing: 0) {
@@ -396,6 +380,11 @@ struct UserProfileView: View {
 
                 if viewModel.selectedTab == .activity {
                     activityTabContent
+                } else if viewModel.selectedTab == .starred && viewModel.isLoading && displayedRepos.isEmpty {
+                    SkeletonMasonryGrid(rowCount: 2)
+                } else if viewModel.selectedTab == .starred, let message = viewModel.starredErrorMessage {
+                    inlineErrorBanner(message: message)
+                    if !displayedRepos.isEmpty { RepositoryGrid(repositories: displayedRepos) }
                 } else if displayedRepos.isEmpty {
                     emptyTabView
                         .padding(.horizontal, 12)
@@ -488,7 +477,7 @@ struct UserProfileView: View {
         .padding(.horizontal, 12)
     }
 
-    private func tabCount(for tab: UserProfileViewModel.Tab) -> Int? {
+    private func tabCount(for tab: ProfileViewModel.ProfileTab) -> Int? {
         switch tab {
         case .repositories:
             return viewModel.repositories.count

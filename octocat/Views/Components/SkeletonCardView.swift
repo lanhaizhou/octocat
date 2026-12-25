@@ -150,7 +150,7 @@ struct ProfileSkeletonView<Backdrop: View>: View {
                     }
 
                     HStack(spacing: 18) {
-                        ForEach([54, 54, 48, 52], id: \.self) { width in
+                        ForEach([54, 54, 48, 52].enumerated(), id: \.offset) { _, width in
                             RoundedRectangle(cornerRadius: 3)
                                 .fill(lightShimmer)
                                 .frame(width: CGFloat(width), height: 15)

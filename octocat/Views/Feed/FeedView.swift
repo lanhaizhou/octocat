@@ -284,12 +284,12 @@ struct FeedView: View {
                                         .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
                                         .lineLimit(1)
                                 }
-                                .foregroundStyle(isSelected ? Color.octocatAccentRed : Color.primary)
+                                .foregroundStyle(Color.primary)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 10)
                                 .background(
                                     isSelected
-                                        ? Color.octocatAccentRed.opacity(0.10)
+                                        ? Color.primary.opacity(0.10)
                                         : Color.octocatProfileCanvas,
                                     in: Capsule()
                                 )
@@ -310,7 +310,8 @@ struct FeedView: View {
                     Button("完成") {
                         isShowingChannelSheet = false
                     }
-                    .foregroundStyle(Color.octocatAccentRed)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Color.primary)
                 }
             }
         }
@@ -377,7 +378,7 @@ struct FeedView: View {
             ContentUnavailableView {
                 Label("还没有关注的开发者", systemImage: "person.2")
             } description: {
-                Text("在 GitHub 关注开发者后，这里会按最近 Push 时间展示他们的原创仓库")
+                Text("在 GitHub 关注开发者后，这里会按最近更新展示他们的原创仓库")
             } actions: {
                 Button("去发现") {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
@@ -438,7 +439,7 @@ struct FeedView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
             } else {
-                HStack(spacing: 12) {
+                LazyHStack(spacing: 12) {
                     ForEach(viewModel.followingUsers) { user in
                         let isSelected = viewModel.selectedFollowingLogin?.caseInsensitiveCompare(user.login) == .orderedSame
                         let isDimmed = hasUserFilter && !isSelected

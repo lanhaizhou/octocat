@@ -155,6 +155,7 @@ struct ProfileCoverPickerSheet: View {
                                     presetSwatch(preset: preset, isSelected: isSelected)
                                 }
                                 .buttonStyle(.plain)
+                                .disabled(isProcessingPhoto)
                             }
                         }
                     }
@@ -167,6 +168,7 @@ struct ProfileCoverPickerSheet: View {
                             photoErrorMessage = nil
                         }
                         .buttonStyle(.bordered)
+                        .disabled(isProcessingPhoto)
                         .controlSize(.large)
                         .frame(maxWidth: .infinity)
                     }
@@ -185,11 +187,9 @@ struct ProfileCoverPickerSheet: View {
                     }
                 }
             }
-            .onChange(of: selectedPhotoItem) { _, newItem in
-                guard let newItem else { return }
-                Task {
-                    await loadSelectedPhoto(newItem)
-                }
+            .task(id: selectedPhotoItem) {
+                guard let selectedPhotoItem else { return }
+                await loadSelectedPhoto(selectedPhotoItem)
             }
         }
     }
@@ -243,6 +243,7 @@ struct ProfileCoverPickerSheet: View {
 
         do {
             guard let data = try await item.loadTransferable(type: Data.self),
+                  !Task.isCancelled,
                   coverStore.setCustomImageData(data)
             else {
                 photoErrorMessage = "无法读取所选图片，请换一张重试。"

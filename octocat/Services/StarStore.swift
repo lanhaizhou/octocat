@@ -3,7 +3,9 @@ import Observation
 
 @Observable
 final class StarStore {
-    private static let storageKey = "octocat.saved.repositories.v1"
+    private let storageKey: String
+    private let defaults: UserDefaults
+    private var changedDuringSync: Set<Int> = []
 
     private(set) var repositories: [Repository] = []
     private var starredIDs: Set<Int> = []
@@ -15,13 +17,15 @@ final class StarStore {
 
     private let apiService: GitHubAPIService
 
-    init(apiService: GitHubAPIService = .shared) {
+    init(apiService: GitHubAPIService = .shared, defaults: UserDefaults = .standard) {
         self.apiService = apiService
+        self.defaults = defaults
+        storageKey = "octocat.saved.repositories.v1" + apiService.cacheScope
         loadFromUserDefaults()
     }
 
     var isGitHubSyncEnabled: Bool {
-        GitHubAPIService.hasToken
+        apiService.hasToken
     }
 
     func isStarred(_ repository: Repository) -> Bool {
@@ -59,15 +63,22 @@ final class StarStore {
         guard isGitHubSyncEnabled, !isSyncing else { return }
         isSyncing = true
         syncErrorMessage = nil
-        defer { isSyncing = false }
+        changedDuringSync = pendingRepositoryIDs
+        defer {
+            isSyncing = false
+            changedDuringSync.removeAll()
+        }
 
         do {
             let remoteRepos = try await apiService.fetchAllAuthenticatedUserStarredRepositories()
             try Task.checkCancellation()
 
-            repositories = remoteRepos
-            starredIDs = Set(remoteRepos.map(\.id))
-            recordAuthoritativeStarCounts(remoteRepos)
+            // 同步快照可能早于用户刚完成的 Star 或取消 Star。
+            let recent = repositories.filter { changedDuringSync.contains($0.id) }
+            let unchanged = remoteRepos.filter { !changedDuringSync.contains($0.id) }
+            repositories = recent + unchanged
+            starredIDs = Set(repositories.map(\.id))
+            recordAuthoritativeStarCounts(unchanged)
             hasSyncedFromGitHub = true
             saveToUserDefaults()
         } catch is CancellationError {
@@ -80,22 +91,6 @@ final class StarStore {
     }
 
     func toggleStar(_ repository: Repository) {
-        if !isGitHubSyncEnabled {
-            let wasStarred = starredIDs.contains(repository.id)
-            let currentCount = displayedStarCount(for: repository)
-            if wasStarred {
-                starredIDs.remove(repository.id)
-                repositories.removeAll { $0.id == repository.id }
-                starCountOverrides[repository.id] = max(0, currentCount - 1)
-            } else {
-                starredIDs.insert(repository.id)
-                repositories.insert(repository, at: 0)
-                starCountOverrides[repository.id] = currentCount + 1
-            }
-            saveToUserDefaults()
-            return
-        }
-
         guard !pendingRepositoryIDs.contains(repository.id) else { return }
         let wasStarred = starredIDs.contains(repository.id)
         let previousIndex = repositories.firstIndex(where: { $0.id == repository.id })
@@ -105,13 +100,16 @@ final class StarStore {
         if wasStarred {
             starredIDs.remove(repository.id)
             repositories.removeAll { $0.id == repository.id }
-            starCountOverrides[repository.id] = max(0, currentCount - 1)
         } else {
             starredIDs.insert(repository.id)
             repositories.insert(repository, at: 0)
-            starCountOverrides[repository.id] = currentCount + 1
         }
-        saveToUserDefaults()
+        guard isGitHubSyncEnabled else {
+            saveToUserDefaults()
+            return
+        }
+        starCountOverrides[repository.id] = wasStarred ? max(0, currentCount - 1) : currentCount + 1
+        if isSyncing { changedDuringSync.insert(repository.id) }
         pendingRepositoryIDs.insert(repository.id)
         syncErrorMessage = nil
 
@@ -122,21 +120,7 @@ final class StarStore {
                 } else {
                     try await apiService.starRepository(owner: repository.owner.login, repo: repository.name)
                 }
-            } catch is CancellationError {
-                rollbackToggle(
-                    repository: repository,
-                    wasStarred: wasStarred,
-                    previousIndex: previousIndex,
-                    previousStarCountOverride: previousOverride
-                )
-            } catch let apiError as GitHubAPIError {
-                rollbackToggle(
-                    repository: repository,
-                    wasStarred: wasStarred,
-                    previousIndex: previousIndex,
-                    previousStarCountOverride: previousOverride
-                )
-                syncErrorMessage = apiError.errorDescription
+                saveToUserDefaults()
             } catch {
                 rollbackToggle(
                     repository: repository,
@@ -144,7 +128,9 @@ final class StarStore {
                     previousIndex: previousIndex,
                     previousStarCountOverride: previousOverride
                 )
-                syncErrorMessage = error.localizedDescription
+                if !(error is CancellationError) {
+                    syncErrorMessage = error.localizedDescription
+                }
             }
             pendingRepositoryIDs.remove(repository.id)
         }
@@ -171,7 +157,7 @@ final class StarStore {
     }
 
     private func loadFromUserDefaults() {
-        guard let data = UserDefaults.standard.data(forKey: Self.storageKey) else { return }
+        guard let data = defaults.data(forKey: storageKey) else { return }
         if let decoded = try? JSONDecoder().decode([Repository].self, from: data) {
             repositories = decoded
             starredIDs = Set(decoded.map(\.id))
@@ -180,7 +166,7 @@ final class StarStore {
 
     private func saveToUserDefaults() {
         if let data = try? JSONEncoder().encode(repositories) {
-            UserDefaults.standard.set(data, forKey: Self.storageKey)
+            defaults.set(data, forKey: storageKey)
         }
     }
 }

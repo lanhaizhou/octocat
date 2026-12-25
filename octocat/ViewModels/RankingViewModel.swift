@@ -18,10 +18,6 @@ final class RankingViewModel {
         cacheByDays[days]
     }
 
-    func isLoading(for days: Int) -> Bool {
-        loadingDays.contains(days)
-    }
-
     func errorMessage(for days: Int) -> String? {
         errorByDays[days]
     }
@@ -43,9 +39,7 @@ final class RankingViewModel {
     }
 
     private func fetch(days: Int, isPullToRefresh: Bool) async {
-        if !isPullToRefresh {
-            loadingDays.insert(days)
-        }
+        guard loadingDays.insert(days).inserted else { return }
         errorByDays[days] = nil
         defer { loadingDays.remove(days) }
 

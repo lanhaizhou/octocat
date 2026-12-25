@@ -42,7 +42,7 @@ struct ContentView: View {
         .environment(historyStore)
         .environment(appearanceStore)
         .preferredColorScheme(appearanceStore.appearance.colorScheme)
-        .tint(Color.octocatAccentRed)
+        .tint(Color.primary)
         .task {
             await starStore.syncFromGitHubIfNeeded()
         }

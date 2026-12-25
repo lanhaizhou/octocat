@@ -47,7 +47,7 @@ struct RepoCardView: View {
 
                 Spacer(minLength: 4)
 
-                RepoStarButton(repository: repository, style: .card)
+                RepoStarButton(repository: repository)
             }
             .padding(.leading, 8)
             .padding(.trailing, 6)
