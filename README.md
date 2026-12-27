@@ -5,111 +5,173 @@
 <h1 align="center">Octocat</h1>
 
 <p align="center">
-  像刷小红书一样刷 GitHub · Browse GitHub like RedNote.
+  <b>像刷小红书一样刷 GitHub · Browse GitHub like RedNote</b>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/SwiftUI-iOS%20%2F%20macOS-0A84FF?style=flat-square" alt="SwiftUI" />
+  <img src="https://img.shields.io/badge/SwiftUI-iOS%20%C2%B7%20macOS%20%C2%B7%20visionOS-0A84FF?style=flat-square" alt="SwiftUI Apple Platforms" />
   <img src="https://img.shields.io/badge/Dependencies-Zero-34C759?style=flat-square" alt="Zero Dependencies" />
-  <img src="https://img.shields.io/badge/License-MIT-black?style=flat-square" alt="MIT License" />
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-1C1E22?style=flat-square" alt="MIT License" /></a>
 </p>
 
-使用原生 SwiftUI 打造的 GitHub 开源发现客户端（零第三方依赖），借鉴小红书的双列瀑布流与沉浸式交互，让你轻松滑动发现有趣的项目、追踪关注的开发者最近更新的项目，并顺手阅读 README 与管理 Star。
+<p align="center">
+  <a href="#界面预览">界面预览</a> ·
+  <a href="#功能亮点">功能亮点</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#架构与测试">架构与测试</a> ·
+  <a href="#数据说明">数据说明</a>
+</p>
+
+原生 SwiftUI 打造的 GitHub 开源发现客户端，**零第三方依赖**。借鉴小红书的双列瀑布流与沉浸式卡片体验，让你像刷图文社区一样轻松发现好项目、追踪关注开发者的最新动态，并顺手阅读 README、同步管理 Star / Watch / Fork。
+
+---
 
 ## 界面预览
 
 <table>
   <tr>
-    <td align="center"><b>发现</b></td>
-    <td align="center"><b>关注</b></td>
-    <td align="center"><b>热榜</b></td>
-    <td align="center"><b>详情页</b></td>
-    <td align="center"><b>个人主页</b></td>
-  </tr>
-  <tr>
-    <td align="center"><img src="./docs/images/discover.png" alt="发现" width="170" /></td>
-    <td align="center"><img src="./docs/images/following.png" alt="关注" width="170" /></td>
-    <td align="center"><img src="./docs/images/ranking.png" alt="热榜" width="170" /></td>
-    <td align="center"><img src="./docs/images/detail.png" alt="详情页" width="170" /></td>
-    <td align="center"><img src="./docs/images/profile.png" alt="个人主页" width="170" /></td>
+    <td align="center" width="20%">
+      <img src="./docs/images/discover.png" alt="发现" width="100%" /><br />
+      <sub><b>发现</b></sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="./docs/images/following.png" alt="关注" width="100%" /><br />
+      <sub><b>关注</b></sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="./docs/images/ranking.png" alt="热榜" width="100%" /><br />
+      <sub><b>热榜</b></sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="./docs/images/detail.png" alt="详情页" width="100%" /><br />
+      <sub><b>详情页</b></sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="./docs/images/profile.png" alt="个人主页" width="100%" /><br />
+      <sub><b>个人主页</b></sub>
+    </td>
   </tr>
 </table>
 
-## 核心功能
+## 功能亮点
 
 ### 首页（发现 & 关注）
-- **发现**：双列错落瀑布流，支持 `推荐`、`TypeScript`、`Python`、`Go`、`Rust`、`Swift` 频道切换、关键词搜索与下拉换一批。
-- **关注**：按最近推送时间展示关注的开发者的原创仓库。点击头像筛选个人项目，再次点击恢复全部。
+- **错落瀑布流与多风格封面**：双列卡片自动呈现 Open Graph 预览图、荧光笔语录卡与暗色海报三种风格，即使没有自定义封面图的仓库也能保持丰富的视觉层次。
+- **双池推荐与频道切换**：支持 `推荐`、`TypeScript`、`Python`、`Go`、`Rust`、`Swift` 频道切换与关键词搜索；发现流同时融合「近期活跃」与「近期新秀」双搜索池，下拉即可「换一批」并避开已浏览页码。
+- **关注动态流**：按最近推送时间汇总关注开发者的原创仓库（自动排除 Fork）；顶部头像栏支持点击筛选单个开发者，再次点击恢复全部。
 
 ### 热榜
-- 展示 **近 7 天** / **近 30 天** 内新建的高星项目 Top 20，支持 Top 3 视觉层级与下拉刷新。
+- 展示 **近 7 天** / **近 30 天** 内新建的高星项目 Top 20，突出 Top 3 视觉层级，支持分周期缓存与下拉刷新。
 
 ### 仓库详情 & 发布者主页
-- **详情页**：原生渲染 README，支持切换仓库内的 Markdown 文档、复制仓库全名、分享链接，以及在底部操作 Star、Watch 和 Fork。
-- **发布者主页**：点击卡片底部、热榜行或详情页顶部的发布者头像/昵称即可进入个人或组织主页，查看公开仓库与动态。个人主页还会展示公开的 Star 列表。
+- **原生 README 阅读器**：自研零依赖 Markdown 解析器，原生渲染标题、代码块、表格、任务列表、GitHub Alerts 与图片/徽章排布，并支持点击相对链接直接切换阅读仓库内的其他 `.md` 文档。
+- **快捷互动**：支持一键复制仓库全名、分享链接，以及在底部操作 **Star**、**Watch** 和 **Fork**。
+- **发布者主页**：点击卡片底部、热榜行或详情页顶部的发布者头像/昵称即可进入个人或组织主页，查看公开仓库与动态时间线；个人主页还会展示公开的 Star 列表。
 
-### 我 & 侧边栏
-- **沉浸式个人主页**：支持自定义封面（内置 5 套哑光预设或从相册选取），展示获 Star 数（为 0 时自动隐藏）、我的仓库、Star 列表和公开动态。
-- **侧边栏**：
+### 个人主页 & 侧边栏
+- **沉浸式个人主页**：支持自定义封面（内置「深林雾色」「午夜深海」「暮色紫烟」「暗夜微光」「极光松影」5 套哑光预设，也可从相册选取），集中展示获 Star 总数（为 0 时自动隐藏）、我的仓库、Star 列表与公开动态。
+- **侧边栏工具箱**：
   - **浏览记录**：自动保存最近打开的 50 个仓库，支持一键清空。
   - **外观模式**：行内即时切换「跟随系统 / 浅色 / 深色」。
-  - **清除缓存**：显示本地缓存大小，确认后清理浏览记录、网络响应缓存和仓库更新日期缓存（不影响已保存的 Star 与封面设置）。
+  - **清除缓存**：显示本地缓存大小，确认后清理浏览记录、网络响应缓存与仓库更新日期缓存（不影响已保存的 Star 与封面设置）。
 
 ### 体验细节
-- 全应用页面与 Tab 切换采用统一骨架屏过渡，无冗余加载文案。
-- 原生适配浅色 / 深色模式与多平台编译（iOS / macOS）。
+- **匿名即用**：无需配置 Token 即可浏览发现页、热榜、搜索、阅读 README 并使用本机收藏；配置 Token 后自动解锁关注流与云端同步。
+- **流畅过渡与多端适配**：全应用页面与 Tab 切换采用统一骨架屏过渡，无冗余加载文案；原生适配浅色 / 深色模式，支持 iOS、macOS 与 visionOS 编译。
 
 ## 快速开始
 
-### 运行应用
+### 环境要求
+- **Xcode**：`27.3` 或更高版本（内置 Swift `6.2` 工具链）
+- **最低部署版本**：iOS `27.2.1` / macOS `27.2.1` / visionOS `27.3`
 
-使用 Xcode 27.3 打开 `octocat.xcodeproj`，选择 `octocat` Scheme 和目标设备。项目的最低部署版本为 iOS 27.2.1、macOS 27.2.1 和 visionOS 27.3。真机运行时按需选择自己的签名团队。
+### 1. 克隆并运行
 
-### 临时使用 `.env` 登录
+```sh
+git clone https://github.com/lanhaizhou/octocat.git
+cd octocat
+open octocat.xcodeproj
+```
 
-本地 Debug 构建会读取项目根目录的 `.env`。已有这个文件时，直接用 Xcode 重新运行即可，无需修改 Scheme。
+在 Xcode 中选择 `octocat` Scheme 与目标模拟器或设备直接运行；真机调试时在 **Signing & Capabilities** 中按需选择自己的开发团队。
 
-首次克隆后，在仓库根目录创建本地配置文件，已有文件会保留。
+> [!TIP]
+> 不配置 Token 时应用会以**匿名模式**运行，可直接刷发现页、看热榜、读 README，并将 Star 保存在本机。
+
+### 2. 配置 GitHub Token（可选）
+
+如需查看关注流、访问个人主页、同步云端 Star、执行 Watch / Fork 或提升 API 访问频率上限，可在仓库根目录创建 `.env` 文件（已有文件会被保留）：
 
 ```sh
 cp -n .env.example .env
 ```
 
-在 `.env` 中填写 `GITHUB_TOKEN`，值为自己的 GitHub Personal Access Token。修改后重新构建并运行。Token 可用于查看关注和个人资料、同步 Star，以及执行授权范围内的 Watch 和 Fork 操作。
+编辑 `.env`，填入你的 GitHub Personal Access Token：
 
-应用优先使用 `.env` 中的 Token，留空时会尝试读取同名启动环境变量。两者都为空时进入匿名模式，Star 仅保存在本机。
+```env
+GITHUB_TOKEN=your_github_personal_access_token
+```
 
-`.env` 已被 Git 忽略。Debug 应用包内含该文件，请勿分发含个人 Token 的调试包。Release 构建会排除 `.env`。
+保存后在 Xcode 中重新构建并运行即可，无需修改 Scheme。
 
-### 数据范围
+- **读取优先级**：优先使用 `.env` 中的 `GITHUB_TOKEN`，留空时回退至同名启动环境变量；两者均为空时进入匿名模式。
+- **权限建议**：若使用 Classic Token，可按需勾选 `read:user`（个人资料与关注）和 `public_repo`（同步 Star、Watch 与 Fork 公开仓库）。
 
-- 关注头像栏最多加载 100 人。综合列表取前 50 人各自最近推送的 20 个仓库，排除 Fork、去重后最多显示 120 个。单人筛选从该用户最近推送的 100 个仓库中筛选。
-- 主页展示最近更新的 100 个仓库。个人公开 Star 最多显示 30 个，登录账号同步最近 500 个 Star。列表中的数字表示已加载的数量。
-- 获 Star 数优先按公开仓库分页统计。超过 1,000 个仓库时使用首批仓库和高星搜索结果中较大的合计值。统计不完整时会标注「部分」。
+> [!WARNING]
+> `.env` 已被 `.gitignore` 忽略，且 Release 构建会自动排除该文件；但 Debug 应用包会包含 `.env`，**请勿分发含有个人 Token 的 Debug 构建产物**。
+
+## 架构与测试
+
+### 项目结构
+
+```text
+octocat/
+├── octocat/
+│   ├── Models/          # 仓库、账号、动态与频道等数据模型
+│   ├── Services/        # GitHub REST API、Star/Watch/Fork、浏览记录、外观与封面持久化
+│   ├── ViewModels/      # 发现、关注、热榜与主页状态（当前账号与公开主页共用 ProfileViewModel）
+│   └── Views/
+│       ├── Feed/        # 发现 / 关注双列瀑布流与卡片视图
+│       ├── Ranking/     # 近 7 天 / 近 30 天热榜
+│       ├── Detail/      # 仓库详情与自研 Markdown 解析/渲染器
+│       ├── Profile/     # 个人/组织主页、动态时间线、封面选择器与浏览记录
+│       └── Components/  # 错落封面、瀑布流网格、流式标签与骨架屏等复用组件
+├── Tests/               # 网络、状态管理与 Markdown 解析回归测试
+├── docs/images/         # Logo 与界面预览截图
+└── Package.swift        # 供 SwiftPM 独立测试业务逻辑的描述文件
+```
+
+### 技术栈
+
+| 维度 | 实现方案 |
+| --- | --- |
+| UI 框架 | SwiftUI（零第三方依赖） |
+| 状态管理 | Observation（`@Observable`） |
+| 异步并发 | Swift Concurrency（`async/await`、`TaskGroup`） |
+| Markdown 渲染 | 自研原生解析器（支持 GFM、Alerts、表格与仓库内文档切换） |
+| 网络接口 | GitHub REST API（`2022-11-28`） |
+| 单元测试 | Swift Testing（`URLProtocol` 进程内模拟，完全离线） |
 
 ### 运行离线测试
 
-在仓库根目录使用 Xcode 的 Swift 工具链执行以下命令。
+在仓库根目录执行以下命令即可运行业务逻辑与 Markdown 解析的回归测试：
 
 ```sh
 swift test
 ```
 
-测试使用临时网络会话和模拟响应，无需 GitHub 账号。SwiftPM 只构建业务逻辑与测试，应用和图标仍由 Xcode 工程构建。
+测试使用临时网络会话和模拟响应，无需联网或 GitHub 账号。SwiftPM 仅用于编译业务逻辑与测试，应用本体与图标仍由 Xcode 工程构建。
 
-## 项目结构
+## 数据说明
 
-- `octocat/Models` 定义仓库、账号、动态和频道等数据模型。
-- `octocat/Services` 处理 GitHub API、Star、Watch、Fork、浏览记录和本机偏好。
-- `octocat/ViewModels` 管理发现、关注、热榜和主页状态。当前账号和公开主页共用 `ProfileViewModel`。
-- `octocat/Views` 包含 SwiftUI 页面、复用组件和 Markdown 解析器。
-- `Tests` 包含网络、状态管理和 Markdown 解析的回归测试。
+<details>
+<summary>展开查看接口抓取范围与统计口径</summary>
 
-## 技术栈
-- **UI 框架**：SwiftUI（零第三方依赖）
-- **状态管理**：Observation（`@Observable`）
-- **异步并发**：Swift Concurrency（`async/await`、`TaskGroup`）
-- **网络接口**：GitHub REST API（`2022-11-28`）
+- **关注流**：头像栏最多加载 100 位关注对象；综合列表取前 50 人各自最近推送的 20 个仓库，排除 Fork 并去重后最多显示 120 个；单人筛选从该用户最近推送的 100 个仓库中筛选。
+- **个人主页与 Star**：主页展示最近更新的 100 个仓库；个人公开 Star 最多显示 30 个，登录账号同步最近 500 个 Star；列表标题中的数字表示已加载数量。
+- **获 Star 统计**：优先按公开仓库分页汇总；超过 1,000 个仓库时取首批仓库与高星搜索结果中的较大合计值，统计不完整时会标注「部分」。
+
+</details>
 
 ## 开源协议
 
