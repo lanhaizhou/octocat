@@ -77,6 +77,30 @@ final class ProfileViewModel {
         await startLoading()?.value
     }
 
+    func handleAuthSessionChanged() {
+        guard login == nil else { return }
+        activeTask?.cancel()
+        starCountTask?.cancel()
+        activityTask?.cancel()
+        user = nil
+        repositories = []
+        starredRepositories = []
+        activities = []
+        receivedStars = ReceivedStars(count: 0, isPartial: false)
+        isLoading = false
+        isLoadingActivities = false
+        hasLoadedActivities = false
+        errorMessage = nil
+        activityErrorMessage = nil
+        starredErrorMessage = nil
+        loadingRepositoryFullName = nil
+        repoDetailCache = [:]
+        selectedTab = .repositories
+        if hasToken {
+            reload()
+        }
+    }
+
     @discardableResult
     private func startLoading() -> Task<Void, Never>? {
         guard login != nil || hasToken else { return nil }

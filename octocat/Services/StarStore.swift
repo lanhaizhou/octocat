@@ -3,9 +3,12 @@ import Observation
 
 @Observable
 final class StarStore {
-    private let storageKey: String
+    private var storageKey: String {
+        "octocat.saved.repositories.v1" + apiService.cacheScope
+    }
     private let defaults: UserDefaults
     private var changedDuringSync: Set<Int> = []
+    private var syncGeneration: Int = 0
 
     private(set) var repositories: [Repository] = []
     private var starredIDs: Set<Int> = []
@@ -20,12 +23,28 @@ final class StarStore {
     init(apiService: GitHubAPIService = .shared, defaults: UserDefaults = .standard) {
         self.apiService = apiService
         self.defaults = defaults
-        storageKey = "octocat.saved.repositories.v1" + apiService.cacheScope
         loadFromUserDefaults()
     }
 
     var isGitHubSyncEnabled: Bool {
         apiService.hasToken
+    }
+
+    func handleAuthSessionChanged() async {
+        syncGeneration += 1
+        repositories = []
+        starredIDs = []
+        starCountOverrides = [:]
+        hasSyncedFromGitHub = false
+        isSyncing = false
+        syncErrorMessage = nil
+        pendingRepositoryIDs = []
+        changedDuringSync.removeAll()
+
+        loadFromUserDefaults()
+        if isGitHubSyncEnabled {
+            await syncFromGitHub()
+        }
     }
 
     func isStarred(_ repository: Repository) -> Bool {
@@ -61,17 +80,22 @@ final class StarStore {
 
     func syncFromGitHub() async {
         guard isGitHubSyncEnabled, !isSyncing else { return }
+        let generation = syncGeneration
+        let scopeKey = storageKey
         isSyncing = true
         syncErrorMessage = nil
         changedDuringSync = pendingRepositoryIDs
         defer {
-            isSyncing = false
-            changedDuringSync.removeAll()
+            if syncGeneration == generation {
+                isSyncing = false
+                changedDuringSync.removeAll()
+            }
         }
 
         do {
             let remoteRepos = try await apiService.fetchAllAuthenticatedUserStarredRepositories()
             try Task.checkCancellation()
+            guard syncGeneration == generation, storageKey == scopeKey else { return }
 
             // 同步快照可能早于用户刚完成的 Star 或取消 Star。
             let recent = repositories.filter { changedDuringSync.contains($0.id) }
@@ -84,8 +108,10 @@ final class StarStore {
         } catch is CancellationError {
             return
         } catch let apiError as GitHubAPIError {
+            guard syncGeneration == generation, storageKey == scopeKey else { return }
             syncErrorMessage = apiError.errorDescription
         } catch {
+            guard syncGeneration == generation, storageKey == scopeKey else { return }
             syncErrorMessage = error.localizedDescription
         }
     }
@@ -108,6 +134,8 @@ final class StarStore {
             saveToUserDefaults()
             return
         }
+        let scopeKey = storageKey
+        let generation = syncGeneration
         starCountOverrides[repository.id] = wasStarred ? max(0, currentCount - 1) : currentCount + 1
         if isSyncing { changedDuringSync.insert(repository.id) }
         pendingRepositoryIDs.insert(repository.id)
@@ -120,8 +148,10 @@ final class StarStore {
                 } else {
                     try await apiService.starRepository(owner: repository.owner.login, repo: repository.name)
                 }
+                guard self.storageKey == scopeKey, self.syncGeneration == generation else { return }
                 saveToUserDefaults()
             } catch {
+                guard self.storageKey == scopeKey, self.syncGeneration == generation else { return }
                 rollbackToggle(
                     repository: repository,
                     wasStarred: wasStarred,

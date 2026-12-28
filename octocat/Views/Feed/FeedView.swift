@@ -3,6 +3,7 @@ import SwiftUI
 struct FeedView: View {
     @Bindable var viewModel: FeedViewModel
     @Environment(FeedChannelStore.self) private var channelStore
+    @Environment(AuthStore.self) private var authStore
     @State private var isSearchBarPresented = false
     @State private var isShowingChannelSheet = false
     @State private var discoverScrollPosition = ScrollPosition(edge: .top)
@@ -293,17 +294,24 @@ struct FeedView: View {
             : viewModel.followingErrorMessage
         if !viewModel.hasGitHubToken {
             ContentUnavailableView {
-                Label("未配置 GitHub Token", systemImage: "key")
+                Label("登录后查看关注动态", systemImage: "person.2")
             } description: {
-                Text("在 .env 中配置 GITHUB_TOKEN 后即可查看关注开发者的原创仓库")
+                Text("登录你的 GitHub 账号后，即可按最近更新追踪关注开发者的原创仓库。")
             } actions: {
-                Button("去发现") {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                        viewModel.selectTopTab(.discover)
+                VStack(spacing: 10) {
+                    Button("登录 GitHub") {
+                        authStore.presentLoginSheet(notice: "登录后即可查看关注开发者的原创仓库。")
                     }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.octocatAccentRed)
+
+                    Button("去发现") {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                            viewModel.selectTopTab(.discover)
+                        }
+                    }
+                    .buttonStyle(.bordered)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Color.octocatAccentRed)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if (viewModel.isLoadingFollowing || viewModel.isLoadingSelectedUser) && repos.isEmpty {

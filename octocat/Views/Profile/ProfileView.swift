@@ -15,12 +15,14 @@ struct ProfileView: View {
     @State private var isShowingSidebar = false
     @State private var isShowingBrowsingHistory = false
     @State private var isShowingClearCacheAlert = false
+    @State private var isShowingSignOutAlert = false
     @State private var cacheSizeText = ""
     @State private var didClearCache = false
     @State private var didCopyGitHubID = false
     @State private var selectedActivityRepository: Repository?
     @State private var coverHeaderHeight: CGFloat = 0
 
+    @Environment(AuthStore.self) private var authStore
     @Environment(StarStore.self) private var starStore
     @Environment(RepoInteractionStore.self) private var interactionStore
     @Environment(BrowsingHistoryStore.self) private var historyStore
@@ -71,6 +73,15 @@ struct ProfileView: View {
         } message: {
             Text("将清理浏览记录、网络缓存和仓库更新日期，不影响已保存的 Star 与封面设置。")
         }
+        .alert("退出登录", isPresented: $isShowingSignOutAlert) {
+            Button("退出", role: .destructive) {
+                closeSidebar()
+                authStore.signOut()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("退出后将移除本机保存的 GitHub 登录凭据，并切换回匿名浏览模式。")
+        }
         .onChange(of: isShowingSidebar) { _, isShowing in
             if isShowing {
                 cacheSizeText = calculateCacheSize()
@@ -113,11 +124,18 @@ struct ProfileView: View {
         } description: {
             Text(message)
         } actions: {
-            Button("重试") {
-                viewModel.reload()
+            VStack(spacing: 10) {
+                Button("重试") {
+                    viewModel.reload()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Color.octocatAccentRed)
+
+                Button("重新登录") {
+                    authStore.presentLoginSheet()
+                }
+                .buttonStyle(.bordered)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Color.octocatAccentRed)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -145,14 +163,26 @@ struct ProfileView: View {
                                 Circle().stroke(Color.white.opacity(0.35), lineWidth: 1.5)
                             }
 
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("未配置 GitHub 账号")
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("未登录 GitHub 账号")
                                 .font(.system(size: 21, weight: .bold))
                                 .foregroundStyle(.white)
-                            Text("在 .env 中配置 GITHUB_TOKEN 后即可展示个人资料、仓库并同步 Star。")
+                            Text("登录 GitHub 账号后即可展示个人资料、仓库并同步 Star。")
                                 .font(.system(size: 12))
                                 .foregroundStyle(.white.opacity(0.78))
                                 .fixedSize(horizontal: false, vertical: true)
+                            Button {
+                                authStore.presentLoginSheet()
+                            } label: {
+                                Text("登录 GitHub")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(Color.octocatAccentRed)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 6)
+                                    .background(Color.white, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.top, 2)
                         }
                     }
                 }
@@ -823,6 +853,116 @@ struct ProfileView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+
+                    Divider()
+                        .opacity(0.45)
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 8)
+
+                    // 4. Account
+                    if authStore.isAuthenticated {
+                        if let login = viewModel.user?.login ?? authStore.currentUserLogin {
+                            HStack(spacing: 12) {
+                                Image(systemName: "person.circle")
+                                    .font(.system(size: 16, weight: .regular))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 22)
+                                Text("@\(login)")
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Spacer()
+                                if authStore.authMethod == .environment {
+                                    Text(".env")
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.octocatProfileCanvas, in: Capsule())
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                        } else if authStore.authMethod == .environment {
+                            HStack(spacing: 12) {
+                                Image(systemName: "person.circle")
+                                    .font(.system(size: 16, weight: .regular))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 22)
+                                Text("通过 .env 凭据登录")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                        }
+
+                        Button {
+                            closeSidebar()
+                            authStore.presentLoginSheet()
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "person.2")
+                                    .font(.system(size: 16, weight: .regular))
+                                    .foregroundStyle(.primary)
+                                    .frame(width: 22)
+                                Text("切换账号")
+                                    .font(.system(size: 14.5, weight: .medium))
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 12)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            isShowingSignOutAlert = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "rectangle.portrait.and.arrow.right")
+                                    .font(.system(size: 16, weight: .regular))
+                                    .foregroundStyle(Color.octocatAccentRed)
+                                    .frame(width: 22)
+                                Text("退出登录")
+                                    .font(.system(size: 14.5, weight: .medium))
+                                    .foregroundStyle(Color.octocatAccentRed)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 12)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Button {
+                            closeSidebar()
+                            authStore.presentLoginSheet()
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "person.crop.circle.badge.plus")
+                                    .font(.system(size: 16, weight: .regular))
+                                    .foregroundStyle(Color.octocatAccentRed)
+                                    .frame(width: 22)
+                                Text("登录 GitHub")
+                                    .font(.system(size: 14.5, weight: .medium))
+                                    .foregroundStyle(Color.octocatAccentRed)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 12)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
                 .padding(.horizontal, 10)
                 .padding(.top, 16)
