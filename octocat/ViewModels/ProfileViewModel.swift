@@ -52,7 +52,7 @@ final class ProfileViewModel {
         user?.isOrganization == true ? [.repositories, .activity] : ProfileTab.allCases
     }
 
-    var topLanguages: [String] {
+    var languages: [String] {
         var counts: [String: Int] = [:]
         for repo in repositories {
             if let lang = repo.language?.trimmingCharacters(in: .whitespacesAndNewlines), !lang.isEmpty {
@@ -61,7 +61,7 @@ final class ProfileViewModel {
         }
         return counts.sorted { lhs, rhs in
             lhs.value != rhs.value ? lhs.value > rhs.value : lhs.key < rhs.key
-        }.prefix(3).map(\.key)
+        }.map(\.key)
     }
 
     func loadInitialIfNeeded() {

@@ -10,6 +10,7 @@ struct ContentView: View {
     @State private var interactionStore = RepoInteractionStore()
     @State private var historyStore = BrowsingHistoryStore()
     @State private var appearanceStore = AppearanceStore()
+    @State private var channelStore = FeedChannelStore()
     @State private var feedViewModel = FeedViewModel()
     @State private var rankingViewModel = RankingViewModel()
     @State private var profileViewModel = ProfileViewModel()
@@ -41,6 +42,7 @@ struct ContentView: View {
         .environment(interactionStore)
         .environment(historyStore)
         .environment(appearanceStore)
+        .environment(channelStore)
         .preferredColorScheme(appearanceStore.appearance.colorScheme)
         .tint(Color.primary)
         .task {

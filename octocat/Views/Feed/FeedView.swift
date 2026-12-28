@@ -2,6 +2,7 @@ import SwiftUI
 
 struct FeedView: View {
     @Bindable var viewModel: FeedViewModel
+    @Environment(FeedChannelStore.self) private var channelStore
     @State private var isSearchBarPresented = false
     @State private var isShowingChannelSheet = false
     @State private var discoverScrollPosition = ScrollPosition(edge: .top)
@@ -42,8 +43,26 @@ struct FeedView: View {
         .toolbar(.hidden, for: .navigationBar)
         #endif
         .sheet(isPresented: $isShowingChannelSheet) {
-            channelPickerSheet
-                .presentationDetents([.medium])
+            ChannelManagerSheet(
+                channelStore: channelStore,
+                selectedCategory: viewModel.selectedCategory,
+                isDiscoverActive: viewModel.selectedTopTab == .discover,
+                onSelect: { category in
+                    isSearchFocused = false
+                    isSearchBarPresented = false
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        viewModel.selectCategory(category)
+                    }
+                },
+                onRemove: { removed in
+                    viewModel.removeCategoryCache(for: removed)
+                    viewModel.ensureValidCategory(available: channelStore.discoverTabs)
+                }
+            )
+            .presentationDetents([.fraction(0.75), .large])
+        }
+        .onChange(of: channelStore.discoverTabs) { _, tabs in
+            viewModel.ensureValidCategory(available: tabs)
         }
         .onAppear {
             viewModel.loadInitialIfNeeded()
@@ -190,7 +209,7 @@ struct FeedView: View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 20) {
-                    ForEach(FeedCategory.allCases) { category in
+                    ForEach(channelStore.discoverTabs) { category in
                         let isSelected = viewModel.selectedCategory == category
                         Button {
                             if viewModel.selectedCategory == category && viewModel.selectedTopTab == .discover && !viewModel.isSearching {
@@ -244,74 +263,6 @@ struct FeedView: View {
             .onChange(of: viewModel.selectedCategory) { _, newValue in
                 withAnimation(.easeInOut(duration: 0.25)) {
                     proxy.scrollTo(newValue, anchor: .center)
-                }
-            }
-        }
-    }
-
-    // MARK: - Channel Picker Sheet
-
-    private var channelPickerSheet: some View {
-        let columns = [
-            GridItem(.flexible(), spacing: 10),
-            GridItem(.flexible(), spacing: 10),
-            GridItem(.flexible(), spacing: 10)
-        ]
-
-        return NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("选择感兴趣的开源频道")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-
-                    LazyVGrid(columns: columns, spacing: 10) {
-                        ForEach(FeedCategory.allCases) { category in
-                            let isSelected = viewModel.selectedTopTab == .discover
-                                && viewModel.selectedCategory == category
-                            Button {
-                                isSearchFocused = false
-                                isSearchBarPresented = false
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    viewModel.selectCategory(category)
-                                }
-                                isShowingChannelSheet = false
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: category.systemImage)
-                                        .font(.system(size: 12, weight: .medium))
-                                    Text(category.title)
-                                        .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
-                                        .lineLimit(1)
-                                }
-                                .foregroundStyle(Color.primary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .background(
-                                    isSelected
-                                        ? Color.primary.opacity(0.10)
-                                        : Color.octocatProfileCanvas,
-                                    in: Capsule()
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-                .padding(16)
-            }
-            .background(Color.octocatSurface)
-            .navigationTitle("全部频道")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") {
-                        isShowingChannelSheet = false
-                    }
-                    .fontWeight(.semibold)
-                    .foregroundStyle(Color.primary)
                 }
             }
         }
@@ -502,6 +453,7 @@ struct FeedView: View {
                 .padding(.vertical, 10)
             }
         }
+        .frame(height: 89)
         .background(Color.octocatSurface)
     }
 

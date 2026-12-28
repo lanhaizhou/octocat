@@ -198,6 +198,19 @@ final class FeedViewModel {
         reloadFeed()
     }
 
+    func removeCategoryCache(for category: FeedCategory) {
+        categoryCache.removeValue(forKey: category)
+    }
+
+    func ensureValidCategory(available: [FeedCategory]) {
+        guard !available.contains(selectedCategory) else { return }
+        if selectedTopTab == .discover && !isSearching {
+            selectCategory(.recommended)
+        } else {
+            selectedCategory = .recommended
+        }
+    }
+
     func submitSearch() {
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {

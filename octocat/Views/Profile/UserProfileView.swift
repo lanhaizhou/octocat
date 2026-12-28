@@ -12,6 +12,7 @@ struct UserProfileView: View {
     @State private var viewModel: ProfileViewModel
     @State private var didCopyGitHubID = false
     @State private var selectedActivityRepository: Repository?
+    @State private var coverHeaderHeight: CGFloat = 0
 
     @Environment(\.openURL) private var openURL
     @Namespace private var tabNamespace
@@ -135,7 +136,7 @@ struct UserProfileView: View {
 
     private var coverBackdropLayer: some View {
         coverBackdrop
-            .frame(height: 520)
+            .frame(height: max(520, coverHeaderHeight + 140))
             .frame(maxWidth: .infinity)
             .clipped()
             .ignoresSafeArea(edges: .top)
@@ -170,6 +171,11 @@ struct UserProfileView: View {
         ScrollView {
             VStack(spacing: 0) {
                 coverHeader(user: user)
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.size.height
+                    } action: { newHeight in
+                        coverHeaderHeight = newHeight
+                    }
                 contentSheet
             }
         }
@@ -303,7 +309,7 @@ struct UserProfileView: View {
 
     @ViewBuilder
     private func metadataTags(user: GitHubUser) -> some View {
-        let languages = viewModel.topLanguages
+        let languages = viewModel.languages
         let hasAny = !languages.isEmpty
             || user.cleanCompany != nil
             || user.blogDisplayText != nil

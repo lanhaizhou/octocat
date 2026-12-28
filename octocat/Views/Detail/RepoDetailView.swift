@@ -754,15 +754,10 @@ struct RepoDetailView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.primary)
 
-                if isViewingAlternateDocument {
-                    Button("返回 README") {
-                        switchDocument(to: .defaultReadme)
-                    }
-                    .buttonStyle(.plain)
-                    .font(.caption)
-                    .foregroundStyle(.blue)
-
-                    Text(readmeDocument?.name ?? readmeDocument?.path ?? "")
+                if isViewingAlternateDocument,
+                   let activeLabel = readmeDocument?.name ?? readmeDocument?.path,
+                   !activeLabel.isEmpty {
+                    Text(activeLabel)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)

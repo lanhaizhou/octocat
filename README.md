@@ -30,25 +30,31 @@
 
 <table>
   <tr>
-    <td align="center" width="20%">
+    <td align="center" width="33%">
       <img src="./docs/images/discover.png" alt="发现" width="100%" /><br />
       <sub><b>发现</b></sub>
     </td>
-    <td align="center" width="20%">
+    <td align="center" width="33%">
       <img src="./docs/images/following.png" alt="关注" width="100%" /><br />
       <sub><b>关注</b></sub>
     </td>
-    <td align="center" width="20%">
+    <td align="center" width="33%">
       <img src="./docs/images/ranking.png" alt="热榜" width="100%" /><br />
       <sub><b>热榜</b></sub>
     </td>
-    <td align="center" width="20%">
-      <img src="./docs/images/detail.png" alt="详情页" width="100%" /><br />
-      <sub><b>详情页</b></sub>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <img src="./docs/images/detail.png" alt="仓库详情" width="100%" /><br />
+      <sub><b>仓库详情</b></sub>
     </td>
-    <td align="center" width="20%">
-      <img src="./docs/images/profile.png" alt="个人主页" width="100%" /><br />
-      <sub><b>个人主页</b></sub>
+    <td align="center" width="33%">
+      <img src="./docs/images/profile.png" alt="用户主页" width="100%" /><br />
+      <sub><b>用户主页</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./docs/images/activity.png" alt="动态时间线" width="100%" /><br />
+      <sub><b>动态时间线</b></sub>
     </td>
   </tr>
 </table>

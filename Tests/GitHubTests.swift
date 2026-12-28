@@ -396,4 +396,141 @@ struct GitHubTests {
         #expect(model.repositories.count == 30)
         #expect(!model.hasMorePages)
     }
+
+    @Test func channelStoreDefaultsAndPinnedRecommended() throws {
+        let suiteName = "octocat.tests.channels.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = FeedChannelStore(defaults: defaults)
+        #expect(!store.channels.contains(.recommended))
+        #expect(store.discoverTabs.first == .recommended)
+        #expect(store.channels == [.typescript, .python, .go, .rust, .swift])
+        #expect(store.discoverTabs == [.recommended, .typescript, .python, .go, .rust, .swift])
+        #expect(store.isDefaultConfiguration)
+    }
+
+    @Test func channelStoreReorderRemoveAddAndPersistence() throws {
+        let suiteName = "octocat.tests.channels.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = FeedChannelStore(defaults: defaults)
+
+        // Reorder: move swift (index 4) to index 0
+        store.move(from: 4, to: 0)
+        #expect(store.channels == [.swift, .typescript, .python, .go, .rust])
+        #expect(!store.isDefaultConfiguration)
+
+        // Move forward: move swift (index 0) to index 2
+        store.move(from: 0, to: 2)
+        #expect(store.channels == [.typescript, .python, .swift, .go, .rust])
+
+        // Remove & available presets
+        store.remove(.go)
+        #expect(!store.channels.contains(.go))
+        #expect(store.availablePresetChannels.contains(.go))
+
+        // Cannot add .recommended
+        #expect(!store.add(.recommended))
+
+        // Add preset back
+        #expect(store.add(.go))
+        #expect(!store.add(.go))
+        #expect(store.channels.last == .go)
+
+        // Custom validation & preset matching
+        #expect(store.addCustom(title: "   ", kind: .keyword) == .empty)
+        #expect(store.addCustom(title: String(repeating: "a", count: 25), kind: .keyword) == .tooLong)
+        #expect(store.addCustom(title: "推荐", kind: .keyword) == .reservedRecommended)
+        #expect(store.addCustom(title: "Recommended", kind: .language) == .reservedRecommended)
+
+        #expect(store.addCustom(title: "javascript", kind: .language) == .added(.javascript))
+        #expect(store.addCustom(title: "js", kind: .keyword) == .duplicate)
+        #expect(store.addCustom(title: "cpp", kind: .language) == .added(.cpp))
+        #expect(store.addCustom(title: "C++", kind: .language) == .duplicate)
+
+        // Custom language & multi-word keyword queries
+        let rubyResult = store.addCustom(title: "Ruby", kind: .language)
+        guard case .added(let ruby) = rubyResult else {
+            Issue.record("Expected Ruby custom channel to be added")
+            return
+        }
+        #expect(ruby.isCustom)
+        #expect(ruby.activeSearchQuery.hasPrefix("language:Ruby "))
+        #expect(ruby.risingSearchQuery.hasPrefix("language:Ruby "))
+
+        let mlResult = store.addCustom(title: "machine  learning", kind: .keyword)
+        guard case .added(let ml) = mlResult else {
+            Issue.record("Expected machine learning custom channel to be added")
+            return
+        }
+        #expect(ml.title == "machine learning")
+        #expect(ml.activeSearchQuery.hasPrefix("\"machine learning\" "))
+        #expect(ml.risingSearchQuery.hasPrefix("\"machine learning\" "))
+        #expect(store.addCustom(title: "Machine Learning", kind: .keyword) == .duplicate)
+
+        // Reload persistence check
+        let reloaded = FeedChannelStore(defaults: defaults)
+        #expect(reloaded.channels == store.channels)
+        #expect(reloaded.discoverTabs.first == .recommended)
+
+        // Reset to default and verify empty persisted state stays empty
+        reloaded.remove(.typescript)
+        reloaded.resetToDefault()
+        #expect(reloaded.channels == FeedCategory.defaultChannels)
+
+        for channel in reloaded.channels {
+            reloaded.remove(channel)
+        }
+        let emptyReloaded = FeedChannelStore(defaults: defaults)
+        #expect(emptyReloaded.channels.isEmpty)
+        #expect(emptyReloaded.discoverTabs == [.recommended])
+    }
+
+    @Test func feedViewModelFallsBackToRecommendedWhenSelectedChannelRemoved() async throws {
+        StubProtocol.respond = { _ in page(0..<2, total: 2) }
+        let model = FeedViewModel(apiService: service())
+        let custom = FeedCategory.custom(title: "Ruby", kind: .language)
+
+        model.selectCategory(custom)
+        try await waitUntil { !model.isLoading }
+        #expect(model.selectedCategory == custom)
+
+        model.removeCategoryCache(for: custom)
+        model.ensureValidCategory(available: [.recommended])
+        try await waitUntil { !model.isLoading }
+        #expect(model.selectedCategory == .recommended)
+    }
+
+    @Test func profileLanguagesReturnAllSortedByCountDescending() async throws {
+        func repoJSON(_ id: Int, language: String?) -> String {
+            let langField = language.map { #""language":"\#($0)","# } ?? #""language":null,"#
+            return #"{"id":\#(id),"name":"r\#(id)","full_name":"polyglot/r\#(id)","owner":{"login":"polyglot","avatar_url":""},"html_url":"https://github.com/polyglot/r\#(id)",\#(langField)"forks_count":0,"stargazers_count":1}"#
+        }
+        let entries: [String?] = [
+            "Python", " Swift ", "Rust", "Go", "Swift",
+            "JavaScript", "Rust", "Swift", nil, "", "   "
+        ]
+        let reposBody = "[" + entries.enumerated().map { repoJSON($0.offset + 1, language: $0.element) }.joined(separator: ",") + "]"
+
+        StubProtocol.respond = { request in
+            switch request.url?.path {
+            case "/users/polyglot":
+                return Response(body: #"{"id":7,"login":"polyglot","avatar_url":"","html_url":"","public_repos":11,"followers":0,"following":0}"#)
+            case "/users/polyglot/repos":
+                return Response(body: reposBody)
+            case "/users/polyglot/starred":
+                return Response(body: "[]")
+            default:
+                Issue.record("Unexpected request for \(request.url?.path ?? "nil")")
+                return Response(status: 404)
+            }
+        }
+
+        let model = ProfileViewModel(login: "polyglot", apiService: service())
+        await model.refresh()
+        #expect(model.errorMessage == nil)
+        #expect(model.languages == ["Swift", "Rust", "Go", "JavaScript", "Python"])
+    }
 }
