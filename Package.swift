@@ -11,7 +11,7 @@ let package = Package(
             path: "octocat",
             exclude: [
                 "AppIcon.icon", "Assets.xcassets", "ContentView.swift", "MyApp.swift",
-                "Views/Components", "Views/Feed", "Views/Profile", "Views/Ranking",
+                "Views/Auth", "Views/Components", "Views/Feed", "Views/Profile", "Views/Ranking",
                 "Views/Detail/MarkdownView.swift", "Views/Detail/RepoDetailView.swift"
             ],
             swiftSettings: [.defaultIsolation(MainActor.self)]

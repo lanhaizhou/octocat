@@ -15,7 +15,7 @@ enum GitHubAPIError: LocalizedError, Sendable {
         case .invalidURL:
             return "请求地址无效，请检查搜索关键词。"
         case .unauthorized:
-            return "GitHub Token 无效或已过期（401），请检查 .env 中的 GITHUB_TOKEN。"
+            return "GitHub 登录凭据无效或已过期（401），请重新登录。"
         case .insufficientPermissions:
             return "GitHub 拒绝了请求（403），请检查账号及 Token 的访问权限。"
         case .rateLimited(let resetDate):
@@ -44,23 +44,52 @@ struct ReceivedStars: Sendable {
     let isPartial: Bool
 }
 
+protocol GitHubAuthProviding: Sendable {
+    var hasToken: Bool { get }
+    var cacheScope: String { get }
+    var canRefresh: Bool { get }
+    func validAccessToken() async throws -> String?
+    func refreshAfterUnauthorized(failedToken: String) async throws -> String?
+}
+
+struct StaticGitHubAuthProvider: GitHubAuthProviding {
+    private let token: String
+    let cacheScope: String
+
+    var hasToken: Bool { !token.isEmpty }
+    var canRefresh: Bool { false }
+
+    init(token: String?) {
+        let trimmed = token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.token = trimmed
+        // 保留原有本机收藏，按凭据隔离远端缓存。Token 本身不写入偏好设置。
+        self.cacheScope = trimmed.isEmpty ? "" : "." + Data(SHA256.hash(data: Data(trimmed.utf8))).base64EncodedString()
+    }
+
+    func validAccessToken() async throws -> String? {
+        token.isEmpty ? nil : token
+    }
+
+    func refreshAfterUnauthorized(failedToken: String) async throws -> String? {
+        nil
+    }
+}
+
 struct GitHubAPIService: Sendable {
-    static let shared = GitHubAPIService()
+    static let shared = GitHubAPIService(authProvider: AuthStore.shared)
 
     private let session: URLSession
-    private let githubToken: String
-    let cacheScope: String
-    var hasToken: Bool { !githubToken.isEmpty }
+    private let authProvider: any GitHubAuthProviding
+    var cacheScope: String { authProvider.cacheScope }
+    var hasToken: Bool { authProvider.hasToken }
 
-    init(
-        session: URLSession = .shared,
-        token: String? = AppEnvironment.value(for: "GITHUB_TOKEN") ?? ProcessInfo.processInfo.environment["GITHUB_TOKEN"]
-    ) {
+    init(session: URLSession = .shared, token: String?) {
+        self.init(session: session, authProvider: StaticGitHubAuthProvider(token: token))
+    }
+
+    init(session: URLSession = .shared, authProvider: any GitHubAuthProviding = AuthStore.shared) {
         self.session = session
-        let trimmed = token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        githubToken = trimmed
-        // 保留原有本机收藏，按凭据隔离远端缓存。Token 本身不写入偏好设置。
-        cacheScope = trimmed.isEmpty ? "" : "." + Data(SHA256.hash(data: Data(trimmed.utf8))).base64EncodedString()
+        self.authProvider = authProvider
     }
 
     func searchRepositories(
@@ -593,6 +622,40 @@ struct GitHubAPIService: Sendable {
         body: Data? = nil,
         cachePolicy: URLRequest.CachePolicy = .reloadIgnoringLocalCacheData
     ) async throws -> Data {
+        let token = try await authProvider.validAccessToken()
+        let (data, httpResponse) = try await executeRequest(
+            url: url,
+            method: method,
+            body: body,
+            cachePolicy: cachePolicy,
+            token: token
+        )
+
+        if httpResponse.statusCode == 401,
+           let failedToken = token,
+           authProvider.canRefresh,
+           let refreshedToken = try await authProvider.refreshAfterUnauthorized(failedToken: failedToken),
+           !refreshedToken.isEmpty {
+            let (retryData, retryResponse) = try await executeRequest(
+                url: url,
+                method: method,
+                body: body,
+                cachePolicy: cachePolicy,
+                token: refreshedToken
+            )
+            return try handleResponse(data: retryData, httpResponse: retryResponse)
+        }
+
+        return try handleResponse(data: data, httpResponse: httpResponse)
+    }
+
+    private func executeRequest(
+        url: URL,
+        method: String,
+        body: Data?,
+        cachePolicy: URLRequest.CachePolicy,
+        token: String?
+    ) async throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: url)
         request.cachePolicy = cachePolicy
         request.httpMethod = method
@@ -607,8 +670,8 @@ struct GitHubAPIService: Sendable {
             request.setValue("0", forHTTPHeaderField: "Content-Length")
         }
 
-        if hasToken {
-            request.setValue("Bearer \(githubToken)", forHTTPHeaderField: "Authorization")
+        if let token, !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
 
         let data: Data
@@ -624,7 +687,10 @@ struct GitHubAPIService: Sendable {
         guard let httpResponse = response as? HTTPURLResponse else {
             throw GitHubAPIError.networkError("无效的服务器响应")
         }
+        return (data, httpResponse)
+    }
 
+    private func handleResponse(data: Data, httpResponse: HTTPURLResponse) throws -> Data {
         switch httpResponse.statusCode {
         case 200..<300:
             return data

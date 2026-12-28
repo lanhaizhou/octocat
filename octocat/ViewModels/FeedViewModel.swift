@@ -119,6 +119,26 @@ final class FeedViewModel {
         reloadFollowing()
     }
 
+    func handleAuthSessionChanged() {
+        followingTask?.cancel()
+        userFilterTask?.cancel()
+        followingUsers = []
+        selectedFollowingLogin = nil
+        followingRepositories = []
+        userFollowingReposCache = [:]
+        isLoadingFollowing = false
+        isLoadingSelectedUser = false
+        followingErrorMessage = nil
+        selectedUserErrorMessage = nil
+        hasLoadedFollowing = false
+
+        if selectedTopTab == .following && hasGitHubToken {
+            reloadFollowing()
+        } else if selectedTopTab == .discover && repositories.isEmpty && isRateLimited && hasGitHubToken {
+            reloadFeed()
+        }
+    }
+
     func reloadFollowing() {
         followingTask?.cancel()
         followingTask = Task {

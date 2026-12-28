@@ -6,6 +6,7 @@ struct ContentView: View {
     }
 
     @State private var selection = Section.discover
+    @State private var authStore = AuthStore.shared
     @State private var starStore = StarStore()
     @State private var interactionStore = RepoInteractionStore()
     @State private var historyStore = BrowsingHistoryStore()
@@ -38,6 +39,7 @@ struct ContentView: View {
                 }
             }
         }
+        .environment(authStore)
         .environment(starStore)
         .environment(interactionStore)
         .environment(historyStore)
@@ -45,6 +47,24 @@ struct ContentView: View {
         .environment(channelStore)
         .preferredColorScheme(appearanceStore.appearance.colorScheme)
         .tint(Color.primary)
+        .sheet(
+            isPresented: Binding(
+                get: { authStore.isShowingLoginSheet },
+                set: { if !$0 { authStore.dismissLoginSheet() } }
+            )
+        ) {
+            GitHubLoginSheet()
+                .environment(authStore)
+                .preferredColorScheme(appearanceStore.appearance.colorScheme)
+        }
+        .onChange(of: authStore.sessionRevision) { _, _ in
+            interactionStore.handleAuthSessionChanged()
+            profileViewModel.handleAuthSessionChanged()
+            feedViewModel.handleAuthSessionChanged()
+            Task {
+                await starStore.handleAuthSessionChanged()
+            }
+        }
         .task {
             await starStore.syncFromGitHubIfNeeded()
         }

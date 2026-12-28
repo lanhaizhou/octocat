@@ -104,27 +104,31 @@ open octocat.xcodeproj
 > [!TIP]
 > 不配置 Token 时应用会以**匿名模式**运行，可直接刷发现页、看热榜、读 README，并将 Star 保存在本机。
 
-### 2. 配置 GitHub Token（可选）
+### 2. 登录 GitHub 账号（可选）
 
-如需查看关注流、访问个人主页、同步云端 Star、执行 Watch / Fork 或提升 API 访问频率上限，可在仓库根目录创建 `.env` 文件（已有文件会被保留）：
+应用支持在客户端内直接登录 GitHub（**零后端**），凭据加密保存在系统 **Keychain** 中，并自动处理短期 Token 的静默刷新：
 
-```sh
-cp -n .env.example .env
-```
+- **方式一：GitHub 设备码授权（Device Flow，推荐）**
+  1. 在 [GitHub Developer Settings](https://github.com/settings/applications/new) 创建一个 OAuth App，勾选 **Enable Device Flow**（无需 `client_secret`）。
+  2. 复制根目录 `.env.example` 为 `.env`（已有文件会被保留）：
+     ```sh
+     cp -n .env.example .env
+     ```
+  3. 填入公开的 `Client ID`：
+     ```env
+     GITHUB_OAUTH_CLIENT_ID=your_oauth_app_client_id
+     ```
+     Release 构建会排除 `.env`；对外分发前可将公开的 `Client ID` 写入 [`GitHubOAuthConfig.defaultClientID`](./octocat/Services/GitHubOAuthConfig.swift) 或 `Info.plist` 的 `GITHUB_OAUTH_CLIENT_ID`。
+  4. 启动应用后在「我」、首页「关注」或详情页 Watch/Fork 入口点击 **「登录 GitHub」**，按引导复制 8 位验证码前往 GitHub 官方页完成授权即可。
 
-编辑 `.env`，填入你的 GitHub Personal Access Token：
+- **方式二：Personal Access Token（应用内折叠入口）**
+  在登录页底部展开「使用 Personal Access Token 登录」，直接粘贴含 `read:user`、`public_repo`、`notifications` 权限的 Classic Token，验证通过后存入 Keychain。
 
-```env
-GITHUB_TOKEN=your_github_personal_access_token
-```
-
-保存后在 Xcode 中重新构建并运行即可，无需修改 Scheme。
-
-- **读取优先级**：优先使用 `.env` 中的 `GITHUB_TOKEN`，留空时回退至同名启动环境变量；两者均为空时进入匿名模式。
-- **权限建议**：若使用 Classic Token，可按需勾选 `read:user`（个人资料与关注）和 `public_repo`（同步 Star、Watch 与 Fork 公开仓库）。
+- **方式三：`.env` / 环境变量回退（仅开发调试）**
+  若 Keychain 中尚未登录，可在 `.env` 中配置 `GITHUB_TOKEN=your_github_personal_access_token`（或同名启动环境变量）作为回退凭据；退出登录后本次运行不会再次回退读取 `.env`。
 
 > [!WARNING]
-> `.env` 已被 `.gitignore` 忽略，且 Release 构建会自动排除该文件；但 Debug 应用包会包含 `.env`，**请勿分发含有个人 Token 的 Debug 构建产物**。
+> `.env` 已被 `.gitignore` 忽略，且 Release 构建会自动排除该文件；但 Debug 应用包会包含 `.env`，**请勿分发含有个人 `GITHUB_TOKEN` 的 Debug 构建产物**。
 
 ## 架构与测试
 
@@ -133,16 +137,17 @@ GITHUB_TOKEN=your_github_personal_access_token
 ```text
 octocat/
 ├── octocat/
-│   ├── Models/          # 仓库、账号、动态与频道等数据模型
-│   ├── Services/        # GitHub REST API、Star/Watch/Fork、浏览记录、外观与封面持久化
+│   ├── Models/          # 仓库、账号、动态、频道与认证会话等数据模型
+│   ├── Services/        # GitHub REST/OAuth API、AuthStore、Keychain、Star/Watch/Fork 等状态服务
 │   ├── ViewModels/      # 发现、关注、热榜与主页状态（当前账号与公开主页共用 ProfileViewModel）
 │   └── Views/
+│       ├── Auth/        # GitHub 登录 Sheet（Device Flow + PAT 备选）
 │       ├── Feed/        # 发现 / 关注双列瀑布流与卡片视图
 │       ├── Ranking/     # 近 7 天 / 近 30 天热榜
 │       ├── Detail/      # 仓库详情与自研 Markdown 解析/渲染器
 │       ├── Profile/     # 个人/组织主页、动态时间线、封面选择器与浏览记录
 │       └── Components/  # 错落封面、瀑布流网格、流式标签与骨架屏等复用组件
-├── Tests/               # 网络、状态管理与 Markdown 解析回归测试
+├── Tests/               # 网络、认证与刷新、状态管理与 Markdown 解析回归测试
 ├── docs/images/         # Logo 与界面预览截图
 └── Package.swift        # 供 SwiftPM 独立测试业务逻辑的描述文件
 ```

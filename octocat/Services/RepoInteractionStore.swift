@@ -14,7 +14,9 @@ enum RepoInteractionError: LocalizedError, Sendable {
 
 @Observable
 final class RepoInteractionStore {
-    private let forkedStorageKey: String
+    private var forkedStorageKey: String {
+        "octocat.forked.repositories.v1" + apiService.cacheScope
+    }
     private static let commitDateStorageKey = "octocat.repo.commitdates.v1"
     private static let commitDateTTL: TimeInterval = 24 * 60 * 60
     private static let commitDateRetention: TimeInterval = 7 * 24 * 60 * 60
@@ -43,9 +45,21 @@ final class RepoInteractionStore {
     init(apiService: GitHubAPIService = .shared, defaults: UserDefaults = .standard) {
         self.apiService = apiService
         self.defaults = defaults
-        forkedStorageKey = "octocat.forked.repositories.v1" + apiService.cacheScope
         if apiService.hasToken { loadForkedFromUserDefaults() }
         loadCommitDatesFromUserDefaults()
+    }
+
+    func handleAuthSessionChanged() {
+        watchStates = [:]
+        watcherCounts = [:]
+        forkedRepositories = [:]
+        recentlyForkedAt = [:]
+        currentUserLogin = nil
+        pendingWatchRepoIDs = []
+        pendingForkRepoIDs = []
+        if apiService.hasToken {
+            loadForkedFromUserDefaults()
+        }
     }
 
     // MARK: - Read Helpers
@@ -188,7 +202,7 @@ final class RepoInteractionStore {
         } catch GitHubAPIError.insufficientPermissions {
             watchStates[repository.id] = previousState
             watcherCounts[repository.id] = previousCount
-            throw RepoInteractionError.message("当前 GITHUB_TOKEN 缺少通知订阅权限（403）。请为 Token 开启 Notifications / 仓库订阅写权限后再试。")
+            throw RepoInteractionError.message("当前账号授权缺少通知订阅权限（403），请重新授权并开启 notifications 权限后再试。")
         } catch {
             watchStates[repository.id] = previousState
             watcherCounts[repository.id] = previousCount
@@ -216,7 +230,7 @@ final class RepoInteractionStore {
             saveForkedToUserDefaults()
             return created
         } catch GitHubAPIError.insufficientPermissions {
-            throw RepoInteractionError.message("当前 GITHUB_TOKEN 缺少创建 Fork 权限（403）。请为 Token 开启 Contents / Administration 或使用含 public_repo 权限的 Classic Token。")
+            throw RepoInteractionError.message("当前账号授权缺少创建 Fork 权限（403），请重新授权并开启 public_repo 权限后再试。")
         } catch GitHubAPIError.httpError(statusCode: 422) {
             throw RepoInteractionError.message("无法 Fork 该仓库（HTTP 422），可能已存在同名仓库或仓库限制了 Fork。")
         }

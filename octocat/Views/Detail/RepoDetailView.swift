@@ -9,6 +9,7 @@ import AppKit
 struct RepoDetailView: View {
     let repository: Repository
 
+    @Environment(AuthStore.self) private var authStore
     @Environment(StarStore.self) private var starStore
     @Environment(RepoInteractionStore.self) private var interactionStore
     @Environment(BrowsingHistoryStore.self) private var historyStore
@@ -168,6 +169,11 @@ struct RepoDetailView: View {
             async let readmeTask: Void = loadReadme()
             async let interactionTask: Void = loadInteractionState()
             _ = await (readmeTask, interactionTask)
+        }
+        .onChange(of: authStore.sessionRevision) { _, _ in
+            Task {
+                await loadInteractionState()
+            }
         }
         .onDisappear {
             switchTask?.cancel()
@@ -364,7 +370,7 @@ struct RepoDetailView: View {
             }
         }()
 
-        if GitHubAPIService.shared.hasToken {
+        if authStore.isAuthenticated {
             Menu {
                 Section("通知订阅") {
                     watchMenuOption(
@@ -396,7 +402,7 @@ struct RepoDetailView: View {
             .accessibilityLabel("Watch 订阅设置：\(watchState.title)")
         } else {
             Button {
-                actionErrorMessage = "请先在 .env 中配置 GITHUB_TOKEN 再管理 Watch 订阅。"
+                authStore.presentLoginSheet(notice: "登录 GitHub 账号后即可管理仓库 Watch 订阅。")
             } label: {
                 watchControlLabel
             }
@@ -879,8 +885,8 @@ struct RepoDetailView: View {
     }
 
     private func handleForkButtonTap() {
-        if !GitHubAPIService.shared.hasToken {
-            actionErrorMessage = "请先在 .env 中配置 GITHUB_TOKEN 再进行 Fork 操作。"
+        if !authStore.isAuthenticated {
+            authStore.presentLoginSheet(notice: "登录 GitHub 账号后即可 Fork 仓库。")
         } else if isOwnRepository {
             actionErrorMessage = "这是你自己的仓库，无需 Fork。"
         } else {
