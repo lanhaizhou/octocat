@@ -129,7 +129,6 @@ struct AuthTests {
             storage: storage,
             oauthService: GitHubOAuthService(session: urlSession),
             urlSession: urlSession,
-            environmentTokenProvider: { nil },
             clientIDProvider: { "cid_test" },
             nowProvider: { baseDate },
             pollSleep: { interval in sleepIntervals.append(interval) }
@@ -151,6 +150,10 @@ struct AuthTests {
         #expect(authStore.session?.refreshToken == "ghr_new")
         #expect(authStore.cacheScope == ".user.octouser")
         #expect(storage.storedSession == authStore.session)
+        let restarted = AuthStore(storage: storage, clientIDProvider: { nil }, nowProvider: { baseDate })
+        #expect(restarted.isAuthenticated)
+        #expect(restarted.session == authStore.session)
+        #expect(restarted.session?.clientID == "cid_test")
     }
 
     @Test func deviceFlowErrorPaths() async throws {
@@ -161,7 +164,6 @@ struct AuthTests {
             storage: storage,
             oauthService: GitHubOAuthService(session: urlSession),
             urlSession: urlSession,
-            environmentTokenProvider: { nil },
             clientIDProvider: { nil }
         )
         await missingClientStore.startDeviceFlow()
@@ -174,7 +176,6 @@ struct AuthTests {
             storage: storage,
             oauthService: GitHubOAuthService(session: urlSession),
             urlSession: urlSession,
-            environmentTokenProvider: { nil },
             clientIDProvider: { "cid_test" }
         )
         await disabledStore.startDeviceFlow()
@@ -196,7 +197,6 @@ struct AuthTests {
                 storage: storage,
                 oauthService: GitHubOAuthService(session: urlSession),
                 urlSession: urlSession,
-                environmentTokenProvider: { nil },
                 clientIDProvider: { "cid_test" },
                 pollSleep: { _ in }
             )
@@ -210,6 +210,107 @@ struct AuthTests {
         }
     }
 
+    @Test func protectedActionsPresentLoginAndAllowCancellation() {
+        let store = AuthStore(storage: InMemoryCredentialStorage())
+        let revision = store.sessionRevision
+        let actions: [AuthStore.ProtectedAction] = [.star, .watch, .fork, .following]
+        for action in actions {
+            #expect(!store.requireAuthentication(for: action))
+            #expect(store.isShowingLoginSheet)
+            #expect(store.loginNoticeMessage == action.rawValue)
+            store.dismissLoginSheet()
+            #expect(!store.isShowingLoginSheet)
+            #expect(store.loginNoticeMessage == nil)
+            #expect(store.sessionRevision == revision)
+        }
+    }
+
+    @Test func starLoginKeepsSearchResultsAndDoesNotReplayWrite() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let session = makeSession()
+        let store = AuthStore(storage: InMemoryCredentialStorage(), urlSession: session)
+        let api = GitHubAPIService(session: session, authProvider: store)
+        let feed = FeedViewModel(apiService: api)
+        let stars = StarStore(apiService: api, defaults: defaults)
+        var searchCount = 0
+        AuthStubProtocol.respond = { request, _ in
+            #expect(request.httpMethod == "GET")
+            switch request.url?.path {
+            case "/search/repositories":
+                searchCount += 1
+                return AuthResponse(body: #"{"total_count":1,"incomplete_results":false,"items":[\#(repoJSON(42))]}"#)
+            case "/user":
+                return AuthResponse(body: userJSON(login: "Alice"))
+            case "/user/starred":
+                return AuthResponse(body: "[]")
+            default:
+                Issue.record("Unexpected request")
+                return AuthResponse(status: 404)
+            }
+        }
+        feed.searchText = "Swift"
+        feed.submitSearch()
+        try await waitUntil { !feed.isLoading }
+        let item = try #require(feed.repositories.first)
+        #expect(!store.requireAuthentication(for: .star))
+        try #require(await store.signInWithPersonalAccessToken("ghp_valid"))
+        feed.handleAuthSessionChanged()
+        await stars.handleAuthSessionChanged()
+        #expect(!store.isShowingLoginSheet)
+        #expect(feed.activeSearchKeyword == "Swift")
+        #expect(feed.repositories.map(\.id) == [42])
+        #expect(searchCount == 1)
+        #expect(!stars.isStarred(item))
+        #expect(store.requireAuthentication(for: .star))
+        #expect(!store.isShowingLoginSheet)
+    }
+
+    @Test func dismissingLoginIgnoresLateTokenVerification() async throws {
+        let storage = InMemoryCredentialStorage()
+        let store = AuthStore(storage: storage, urlSession: makeSession())
+        AuthStubProtocol.respond = { _, _ in
+            store.dismissLoginSheet()
+            #expect(!store.requireAuthentication(for: .watch))
+            return AuthResponse(body: userJSON(login: "Alice"))
+        }
+        #expect(!store.requireAuthentication(for: .star))
+        #expect(await store.signInWithPersonalAccessToken("ghp_old") == false)
+        #expect(store.isShowingLoginSheet)
+        #expect(store.loginNoticeMessage == AuthStore.ProtectedAction.watch.rawValue)
+        #expect(!store.isAuthenticated)
+        #expect(storage.storedSession == nil)
+    }
+
+    @Test func inlineLoginCanSwitchMethodsAndRetryWithoutPresentingSheet() async {
+        let urlSession = makeSession()
+        let store = AuthStore(
+            storage: InMemoryCredentialStorage(),
+            oauthService: GitHubOAuthService(session: urlSession),
+            urlSession: urlSession,
+            clientIDProvider: { nil }
+        )
+        AuthStubProtocol.respond = { _, _ in AuthResponse(body: userJSON(login: "Alice")) }
+
+        await store.startDeviceFlow()
+        #expect(store.deviceFlowState == .failed(GitHubAuthError.missingClientID.localizedDescription))
+        store.clearLoginErrors()
+        #expect(store.deviceFlowState == .idle)
+        #expect(!(await store.signInWithPersonalAccessToken(" ")))
+        #expect(store.tokenLoginError != nil)
+        store.clearLoginErrors()
+        #expect(store.tokenLoginError == nil)
+        #expect(!store.isShowingLoginSheet)
+
+        #expect(await store.signInWithPersonalAccessToken("ghp_test"))
+        #expect(store.isAuthenticated)
+        #expect(store.currentUserLogin == "Alice")
+        store.signOut()
+        #expect(!store.isAuthenticated)
+        #expect(!store.isShowingLoginSheet)
+    }
+
     @Test func personalAccessTokenLoginValidationAndPersistence() async {
         let urlSession = makeSession()
         let storage = InMemoryCredentialStorage()
@@ -217,7 +318,6 @@ struct AuthTests {
             storage: storage,
             oauthService: GitHubOAuthService(session: urlSession),
             urlSession: urlSession,
-            environmentTokenProvider: { nil },
             clientIDProvider: { nil }
         )
 
@@ -246,6 +346,62 @@ struct AuthTests {
         #expect(authStore.cacheScope == ".user.alice")
         #expect(!authStore.isShowingLoginSheet)
         #expect(storage.storedSession == authStore.session)
+        let restarted = AuthStore(storage: storage)
+        #expect(restarted.isAuthenticated)
+        #expect(restarted.currentUserLogin == "Alice")
+        #expect(restarted.session == authStore.session)
+    }
+
+    @Test func personalTokenSurvivesTimeoutAndForbiddenButNotUnauthorized() async throws {
+        let urlSession = makeSession()
+        let storage = InMemoryCredentialStorage()
+        let store = AuthStore(storage: storage, urlSession: urlSession)
+        #expect(!store.isAuthenticated)
+        AuthStubProtocol.respond = { _, _ in AuthResponse(body: userJSON(login: "Alice")) }
+        try #require(await store.signInWithPersonalAccessToken("ghp_valid"))
+        let api = GitHubAPIService(session: urlSession, authProvider: store)
+
+        AuthStubProtocol.respond = { _, _ in throw URLError(.timedOut) }
+        await #expect(throws: GitHubAPIError.self) { try await api.fetchCurrentUser() }
+        #expect(store.isAuthenticated)
+        #expect(storage.storedSession?.userLogin == "Alice")
+
+        AuthStubProtocol.respond = { _, _ in AuthResponse(status: 403) }
+        await #expect(throws: GitHubAPIError.self) { try await api.fetchCurrentUser() }
+        #expect(store.isAuthenticated)
+        #expect(storage.storedSession?.userLogin == "Alice")
+
+        AuthStubProtocol.respond = { _, _ in AuthResponse(status: 401) }
+        await #expect(throws: GitHubAPIError.self) { try await api.fetchCurrentUser() }
+        #expect(!store.isAuthenticated)
+        #expect(store.loginNoticeMessage == GitHubAuthError.sessionExpired.localizedDescription)
+        #expect(storage.storedSession == nil)
+        #expect(!AuthStore(storage: storage).isAuthenticated)
+    }
+
+    @Test func delayedUnauthorizedDoesNotRetryWithAnotherAccount() async throws {
+        let urlSession = makeSession()
+        let storage = InMemoryCredentialStorage()
+        let store = AuthStore(storage: storage, urlSession: urlSession)
+        let api = GitHubAPIService(session: urlSession, authProvider: store)
+        AuthStubProtocol.respond = { _, _ in AuthResponse(body: userJSON(login: "Alice")) }
+        try #require(await store.signInWithPersonalAccessToken("ghp_alice"))
+
+        var requestCount = 0
+        AuthStubProtocol.respond = { request, _ in
+            requestCount += 1
+            if request.value(forHTTPHeaderField: "Authorization") == "Bearer ghp_alice" {
+                try #require(await store.signInWithPersonalAccessToken("ghp_bob"))
+                return AuthResponse(status: 401)
+            }
+            return AuthResponse(body: userJSON(login: "Bob"))
+        }
+        defer { AuthStubProtocol.respond = { _, _ in throw URLError(.badURL) } }
+
+        await #expect(throws: GitHubAPIError.self) { try await api.fetchCurrentUser() }
+        #expect(requestCount == 2)
+        #expect(store.currentUserLogin == "Bob")
+        #expect(storage.storedSession?.userLogin == "Bob")
     }
 
     @Test func proactiveRefreshCoalescesAndSavesBeforeReturning() async throws {
@@ -266,7 +422,6 @@ struct AuthTests {
             storage: storage,
             oauthService: GitHubOAuthService(session: urlSession),
             urlSession: urlSession,
-            environmentTokenProvider: { nil },
             clientIDProvider: { "cid_test" },
             nowProvider: { baseDate }
         )
@@ -308,7 +463,6 @@ struct AuthTests {
             storage: failingStorage,
             oauthService: GitHubOAuthService(session: urlSession),
             urlSession: urlSession,
-            environmentTokenProvider: { nil },
             clientIDProvider: { "cid_test" },
             nowProvider: { baseDate }
         )
@@ -339,7 +493,6 @@ struct AuthTests {
             storage: storage,
             oauthService: GitHubOAuthService(session: urlSession),
             urlSession: urlSession,
-            environmentTokenProvider: { nil },
             clientIDProvider: { "cid_test" },
             nowProvider: { baseDate }
         )
@@ -386,7 +539,6 @@ struct AuthTests {
             storage: storage,
             oauthService: GitHubOAuthService(session: urlSession),
             urlSession: urlSession,
-            environmentTokenProvider: { nil },
             clientIDProvider: { "cid_test" },
             nowProvider: { baseDate }
         )
@@ -418,7 +570,7 @@ struct AuthTests {
         #expect(authStore.loginNoticeMessage == GitHubAuthError.sessionExpired.localizedDescription)
     }
 
-    @Test func signOutSuppressesEnvironmentAndResetsStores() async throws {
+    @Test func signOutPersistsAcrossRestartsAndResetsStores() async throws {
         let suite = "octocat.tests.auth.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -439,7 +591,6 @@ struct AuthTests {
             storage: storage,
             oauthService: GitHubOAuthService(session: urlSession),
             urlSession: urlSession,
-            environmentTokenProvider: { "env_fallback_token" },
             clientIDProvider: { nil }
         )
         #expect(authStore.session?.accessToken == "ghp_saved")
@@ -490,15 +641,9 @@ struct AuthTests {
         #expect(profileVM.user == nil)
         #expect(!feedVM.hasLoadedFollowing)
 
-        // 无 Keychain 凭据时回退读取 .env。
-        let fallbackStore = AuthStore(
-            storage: InMemoryCredentialStorage(),
-            oauthService: GitHubOAuthService(session: urlSession),
-            urlSession: urlSession,
-            environmentTokenProvider: { "env_fallback_token" },
-            clientIDProvider: { nil }
-        )
-        #expect(fallbackStore.session?.method == .environment)
-        #expect(fallbackStore.session?.accessToken == "env_fallback_token")
+        let restarted = AuthStore(storage: storage)
+        #expect(!restarted.isAuthenticated)
+        #expect(restarted.session == nil)
+        #expect(try await restarted.validAccessToken() == nil)
     }
 }

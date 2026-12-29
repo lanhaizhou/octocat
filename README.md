@@ -75,14 +75,16 @@
 - **发布者主页**：点击卡片底部、热榜行或详情页顶部的发布者头像/昵称即可进入个人或组织主页，查看公开仓库与动态时间线；个人主页还会展示公开的 Star 列表。
 
 ### 个人主页 & 侧边栏
+- **未登录时**：轻点「我」直接进入 GitHub 登录页。左上角侧边栏仍可查看浏览记录、切换外观和清除缓存。
 - **沉浸式个人主页**：支持自定义封面（内置「深林雾色」「午夜深海」「暮色紫烟」「暗夜微光」「极光松影」5 套哑光预设，也可从相册选取），集中展示获 Star 总数（为 0 时自动隐藏）、我的仓库、Star 列表与公开动态。
 - **侧边栏工具箱**：
   - **浏览记录**：自动保存最近打开的 50 个仓库，支持一键清空。
   - **外观模式**：行内即时切换「跟随系统 / 浅色 / 深色」。
-  - **清除缓存**：显示本地缓存大小，确认后清理浏览记录、网络响应缓存与仓库更新日期缓存（不影响已保存的 Star 与封面设置）。
+  - **清除缓存**：显示本地缓存大小，确认后清理浏览记录、网络响应缓存与仓库更新日期缓存（不影响 GitHub 上的 Star 与封面设置）。
 
 ### 体验细节
-- **匿名即用**：无需配置 Token 即可浏览发现页、热榜、搜索、阅读 README 并使用本机收藏；配置 Token 后自动解锁关注流与云端同步。
+- **匿名即用**：无需登录即可浏览发现页、查看热榜、搜索仓库和阅读 README。
+- **按需登录**：轻点 Star、Watch 或 Fork 会从当前页面打开登录页。登录成功或取消后回到原页，登录后需再次点击操作。轻点「关注」并登录成功后直接进入关注动态。
 - **流畅过渡与多端适配**：全应用页面与 Tab 切换采用统一骨架屏过渡，无冗余加载文案；原生适配浅色 / 深色模式，支持 iOS、macOS 与 visionOS 编译。
 
 ## 快速开始
@@ -102,33 +104,16 @@ open octocat.xcodeproj
 在 Xcode 中选择 `octocat` Scheme 与目标模拟器或设备直接运行；真机调试时在 **Signing & Capabilities** 中按需选择自己的开发团队。
 
 > [!TIP]
-> 不配置 Token 时应用会以**匿名模式**运行，可直接刷发现页、看热榜、读 README，并将 Star 保存在本机。
+> 未登录时可直接浏览公开内容。Star 仅同步到当前登录的 GitHub 账号。
 
 ### 2. 登录 GitHub 账号（可选）
 
-应用支持在客户端内直接登录 GitHub（**零后端**），凭据加密保存在系统 **Keychain** 中，并自动处理短期 Token 的静默刷新：
+打开「我」即可登录。首次启动和退出登录后均可匿名浏览。登录成功后，应用将凭据保存在本机系统钥匙串（Keychain），下次启动时自动恢复。退出登录会清除本机凭据。
 
-- **方式一：GitHub 设备码授权（Device Flow，推荐）**
-  1. 在 [GitHub Developer Settings](https://github.com/settings/applications/new) 创建一个 OAuth App，勾选 **Enable Device Flow**（无需 `client_secret`）。
-  2. 复制根目录 `.env.example` 为 `.env`（已有文件会被保留）：
-     ```sh
-     cp -n .env.example .env
-     ```
-  3. 填入公开的 `Client ID`：
-     ```env
-     GITHUB_OAUTH_CLIENT_ID=your_oauth_app_client_id
-     ```
-     Release 构建会排除 `.env`；对外分发前可将公开的 `Client ID` 写入 [`GitHubOAuthConfig.defaultClientID`](./octocat/Services/GitHubOAuthConfig.swift) 或 `Info.plist` 的 `GITHUB_OAUTH_CLIENT_ID`。
-  4. 启动应用后在「我」、首页「关注」或详情页 Watch/Fork 入口点击 **「登录 GitHub」**，按引导复制 8 位验证码前往 GitHub 官方页完成授权即可。
+- **个人访问令牌**。在登录页粘贴 GitHub Personal Access Token，点击「登录 GitHub」。使用 Classic Token 时，请授予 `read:user`、`public_repo`、`notifications` 权限。令牌到期或被撤销后，需要使用新令牌重新登录。
+- **GitHub 设备码授权**。选择「使用设备码登录」，按提示复制验证码并前往 GitHub 确认授权。若 GitHub 返回刷新令牌，应用会在访问令牌临近过期时随请求自动续期。刷新令牌失效后需重新授权。
 
-- **方式二：Personal Access Token（应用内折叠入口）**
-  在登录页底部展开「使用 Personal Access Token 登录」，直接粘贴含 `read:user`、`public_repo`、`notifications` 权限的 Classic Token，验证通过后存入 Keychain。
-
-- **方式三：`.env` / 环境变量回退（仅开发调试）**
-  若 Keychain 中尚未登录，可在 `.env` 中配置 `GITHUB_TOKEN=your_github_personal_access_token`（或同名启动环境变量）作为回退凭据；退出登录后本次运行不会再次回退读取 `.env`。
-
-> [!WARNING]
-> `.env` 已被 `.gitignore` 忽略，且 Release 构建会自动排除该文件；但 Debug 应用包会包含 `.env`，**请勿分发含有个人 `GITHUB_TOKEN` 的 Debug 构建产物**。
+开发者可在 [GitHub Developer Settings](https://github.com/settings/applications/new) 注册 OAuth App，开启 **Enable Device Flow**。将公开的 Client ID 填入 [`GitHubOAuthConfig.defaultClientID`](./octocat/Services/GitHubOAuthConfig.swift) 或 Info.plist 的 `GITHUB_OAUTH_CLIENT_ID`，登录页就会默认使用设备码授权。未内置 Client ID 时，登录页默认使用个人访问令牌，也可以切换到设备码登录并手动输入 Client ID。请勿将 Client Secret 或个人令牌写入项目。
 
 ## 架构与测试
 
@@ -141,7 +126,7 @@ octocat/
 │   ├── Services/        # GitHub REST/OAuth API、AuthStore、Keychain、Star/Watch/Fork 等状态服务
 │   ├── ViewModels/      # 发现、关注、热榜与主页状态（当前账号与公开主页共用 ProfileViewModel）
 │   └── Views/
-│       ├── Auth/        # GitHub 登录 Sheet（Device Flow + PAT 备选）
+│       ├── Auth/        # 「我」和其他登录入口共用的 GitHub 登录页（设备码和个人访问令牌）
 │       ├── Feed/        # 发现 / 关注双列瀑布流与卡片视图
 │       ├── Ranking/     # 近 7 天 / 近 30 天热榜
 │       ├── Detail/      # 仓库详情与自研 Markdown 解析/渲染器

@@ -174,6 +174,7 @@ final class RepoInteractionStore {
     }
 
     func updateWatchState(for repository: Repository, to newState: RepoWatchState) async throws {
+        guard apiService.hasToken else { throw GitHubAPIError.unauthorized }
         guard !pendingWatchRepoIDs.contains(repository.id) else { return }
         let previousState = watchState(for: repository)
         guard newState != previousState else { return }
@@ -211,6 +212,7 @@ final class RepoInteractionStore {
     }
 
     func forkRepository(_ repository: Repository, defaultBranchOnly: Bool) async throws -> Repository {
+        guard apiService.hasToken else { throw GitHubAPIError.unauthorized }
         guard !pendingForkRepoIDs.contains(repository.id) else {
             throw RepoInteractionError.message("正在 Fork 中，请稍候。")
         }

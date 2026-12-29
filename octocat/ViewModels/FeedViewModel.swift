@@ -98,6 +98,7 @@ final class FeedViewModel {
     }
 
     func selectTopTab(_ tab: HomeFeedTab) {
+        guard tab != .following || hasGitHubToken else { return }
         guard selectedTopTab != tab || isSearching else { return }
         if isSearching {
             clearSearch()
@@ -132,8 +133,12 @@ final class FeedViewModel {
         selectedUserErrorMessage = nil
         hasLoadedFollowing = false
 
-        if selectedTopTab == .following && hasGitHubToken {
-            reloadFollowing()
+        if selectedTopTab == .following {
+            if hasGitHubToken {
+                reloadFollowing()
+            } else {
+                selectTopTab(.discover)
+            }
         } else if selectedTopTab == .discover && repositories.isEmpty && isRateLimited && hasGitHubToken {
             reloadFeed()
         }

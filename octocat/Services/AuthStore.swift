@@ -3,6 +3,13 @@ import Observation
 
 @Observable
 final class AuthStore: GitHubAuthProviding {
+    enum ProtectedAction: String {
+        case star = "登录后，回到原页再点一次 Star 即可收藏。"
+        case watch = "登录后，回到仓库选择 Watch 通知方式。"
+        case fork = "登录后，回到仓库确认 Fork。"
+        case following = "登录后即可查看关注动态。"
+    }
+
     enum DeviceFlowState: Equatable, Sendable {
         case idle
         case requestingCode
@@ -16,32 +23,29 @@ final class AuthStore: GitHubAuthProviding {
     private let storage: any AuthCredentialStorage
     private let oauthService: GitHubOAuthService
     private let urlSession: URLSession
-    private let environmentTokenProvider: () -> String?
     private let clientIDProvider: () -> String?
     private let nowProvider: () -> Date
     private let pollSleep: (TimeInterval) async throws -> Void
 
     private var pollingTask: Task<Void, Never>?
     private var activeDeviceFlowID: UUID?
+    private var activeTokenLoginID: UUID?
     private var refreshTask: Task<GitHubAuthSession, Error>?
     private var activeRefreshID: UUID?
     private var sessionGeneration: Int = 0
 
     private(set) var session: GitHubAuthSession?
     private(set) var sessionRevision = UUID()
-    var isShowingLoginSheet = false
+    private(set) var isShowingLoginSheet = false
     private(set) var loginNoticeMessage: String?
     private(set) var deviceFlowState: DeviceFlowState = .idle
-    private(set) var isSigningInWithToken = false
+    var isSigningInWithToken: Bool { activeTokenLoginID != nil }
     private(set) var tokenLoginError: String?
 
     init(
         storage: any AuthCredentialStorage = KeychainCredentialStorage(),
         oauthService: GitHubOAuthService = .shared,
         urlSession: URLSession = .shared,
-        environmentTokenProvider: @escaping () -> String? = {
-            AppEnvironment.value(for: "GITHUB_TOKEN") ?? ProcessInfo.processInfo.environment["GITHUB_TOKEN"]
-        },
         clientIDProvider: @escaping () -> String? = {
             GitHubOAuthConfig.resolvedClientID()
         },
@@ -53,28 +57,10 @@ final class AuthStore: GitHubAuthProviding {
         self.storage = storage
         self.oauthService = oauthService
         self.urlSession = urlSession
-        self.environmentTokenProvider = environmentTokenProvider
         self.clientIDProvider = clientIDProvider
         self.nowProvider = nowProvider
         self.pollSleep = pollSleep
-
-        if let saved = storage.loadSession() {
-            self.session = saved
-        } else if let envToken = environmentTokenProvider()?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !envToken.isEmpty {
-            self.session = GitHubAuthSession(
-                accessToken: envToken,
-                refreshToken: nil,
-                accessTokenExpiresAt: nil,
-                refreshTokenExpiresAt: nil,
-                scope: nil,
-                clientID: nil,
-                method: .environment,
-                userLogin: nil
-            )
-        } else {
-            self.session = nil
-        }
+        self.session = storage.loadSession()
     }
 
     // MARK: - Derived State
@@ -94,16 +80,8 @@ final class AuthStore: GitHubAuthProviding {
         session?.cacheScope ?? ""
     }
 
-    var canRefresh: Bool {
-        session?.canRefresh(now: nowProvider()) ?? false
-    }
-
     var currentUserLogin: String? {
         session?.userLogin
-    }
-
-    var authMethod: GitHubAuthMethod? {
-        session?.method
     }
 
     var configuredClientID: String? {
@@ -121,16 +99,28 @@ final class AuthStore: GitHubAuthProviding {
 
     // MARK: - Sheet Presentation
 
+    @discardableResult
+    func requireAuthentication(for action: ProtectedAction) -> Bool {
+        guard !isAuthenticated else { return true }
+        presentLoginSheet(notice: action.rawValue)
+        return false
+    }
+
     func presentLoginSheet(notice: String? = nil) {
         loginNoticeMessage = notice
+        clearLoginErrors()
+        isShowingLoginSheet = true
+    }
+
+    func clearLoginErrors() {
         tokenLoginError = nil
         if case .failed = deviceFlowState {
             deviceFlowState = .idle
         }
-        isShowingLoginSheet = true
     }
 
     func dismissLoginSheet() {
+        activeTokenLoginID = nil
         cancelDeviceFlow()
         isShowingLoginSheet = false
         tokenLoginError = nil
@@ -330,23 +320,29 @@ final class AuthStore: GitHubAuthProviding {
         }
         guard !isSigningInWithToken else { return false }
 
-        isSigningInWithToken = true
+        let attempt = UUID()
+        activeTokenLoginID = attempt
         tokenLoginError = nil
-        defer { isSigningInWithToken = false }
+        defer {
+            if activeTokenLoginID == attempt { activeTokenLoginID = nil }
+        }
 
         let user: GitHubUser
         do {
             let verificationAPI = GitHubAPIService(session: urlSession, token: trimmed)
             user = try await verificationAPI.fetchCurrentUser()
         } catch GitHubAPIError.unauthorized {
+            guard activeTokenLoginID == attempt else { return false }
             tokenLoginError = GitHubAuthError.invalidToken.localizedDescription
             return false
         } catch is CancellationError {
             return false
         } catch {
+            guard activeTokenLoginID == attempt else { return false }
             tokenLoginError = error.localizedDescription
             return false
         }
+        guard activeTokenLoginID == attempt, !Task.isCancelled else { return false }
 
         let newSession = GitHubAuthSession(
             accessToken: trimmed,
@@ -374,6 +370,7 @@ final class AuthStore: GitHubAuthProviding {
 
     func signOut() {
         sessionGeneration += 1
+        activeTokenLoginID = nil
         activeDeviceFlowID = nil
         pollingTask?.cancel()
         pollingTask = nil
@@ -414,6 +411,8 @@ final class AuthStore: GitHubAuthProviding {
             return current.accessToken
         }
         guard current.canRefresh(now: nowProvider()) else {
+            // 个人令牌等无法续期的凭据被 GitHub 拒绝后，回到应用内登录页。
+            handleSessionExpired()
             return nil
         }
         return try await performCoalescedRefresh(for: current).accessToken
@@ -423,6 +422,7 @@ final class AuthStore: GitHubAuthProviding {
 
     private func applySignedInSession(_ newSession: GitHubAuthSession) {
         sessionGeneration += 1
+        activeTokenLoginID = nil
         activeDeviceFlowID = nil
         pollingTask?.cancel()
         pollingTask = nil

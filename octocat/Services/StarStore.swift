@@ -3,8 +3,12 @@ import Observation
 
 @Observable
 final class StarStore {
-    private var storageKey: String {
-        "octocat.saved.repositories.v1" + apiService.cacheScope
+    // 只缓存已登录账号的 GitHub Star，不读写旧版匿名收藏。
+    private var storageKey: String? {
+        guard apiService.hasToken else { return nil }
+        let scope = apiService.cacheScope
+        guard !scope.isEmpty else { return nil }
+        return "octocat.saved.repositories.v1" + scope
     }
     private let defaults: UserDefaults
     private var changedDuringSync: Set<Int> = []
@@ -48,7 +52,7 @@ final class StarStore {
     }
 
     func isStarred(_ repository: Repository) -> Bool {
-        starredIDs.contains(repository.id)
+        isGitHubSyncEnabled && starredIDs.contains(repository.id)
     }
 
     func isPending(_ repository: Repository) -> Bool {
@@ -79,9 +83,8 @@ final class StarStore {
     }
 
     func syncFromGitHub() async {
-        guard isGitHubSyncEnabled, !isSyncing else { return }
+        guard let scopeKey = storageKey, !isSyncing else { return }
         let generation = syncGeneration
-        let scopeKey = storageKey
         isSyncing = true
         syncErrorMessage = nil
         changedDuringSync = pendingRepositoryIDs
@@ -117,7 +120,7 @@ final class StarStore {
     }
 
     func toggleStar(_ repository: Repository) {
-        guard !pendingRepositoryIDs.contains(repository.id) else { return }
+        guard let scopeKey = storageKey, !pendingRepositoryIDs.contains(repository.id) else { return }
         let wasStarred = starredIDs.contains(repository.id)
         let previousIndex = repositories.firstIndex(where: { $0.id == repository.id })
         let previousOverride = starCountOverrides[repository.id]
@@ -130,11 +133,6 @@ final class StarStore {
             starredIDs.insert(repository.id)
             repositories.insert(repository, at: 0)
         }
-        guard isGitHubSyncEnabled else {
-            saveToUserDefaults()
-            return
-        }
-        let scopeKey = storageKey
         let generation = syncGeneration
         starCountOverrides[repository.id] = wasStarred ? max(0, currentCount - 1) : currentCount + 1
         if isSyncing { changedDuringSync.insert(repository.id) }
@@ -142,6 +140,7 @@ final class StarStore {
         syncErrorMessage = nil
 
         Task {
+            guard storageKey == scopeKey, syncGeneration == generation else { return }
             do {
                 if wasStarred {
                     try await apiService.unstarRepository(owner: repository.owner.login, repo: repository.name)
@@ -187,7 +186,7 @@ final class StarStore {
     }
 
     private func loadFromUserDefaults() {
-        guard let data = defaults.data(forKey: storageKey) else { return }
+        guard let storageKey, let data = defaults.data(forKey: storageKey) else { return }
         if let decoded = try? JSONDecoder().decode([Repository].self, from: data) {
             repositories = decoded
             starredIDs = Set(decoded.map(\.id))
@@ -195,7 +194,7 @@ final class StarStore {
     }
 
     private func saveToUserDefaults() {
-        if let data = try? JSONEncoder().encode(repositories) {
+        if let storageKey, let data = try? JSONEncoder().encode(repositories) {
             defaults.set(data, forKey: storageKey)
         }
     }

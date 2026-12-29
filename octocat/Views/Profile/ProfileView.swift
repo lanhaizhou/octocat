@@ -32,8 +32,8 @@ struct ProfileView: View {
 
     var body: some View {
         Group {
-            if !viewModel.hasToken {
-                noTokenLayout
+            if !authStore.isAuthenticated {
+                GitHubLoginView()
             } else if viewModel.isLoading && viewModel.user == nil {
                 loadingLayout
             } else if let errorMessage = viewModel.errorMessage, viewModel.user == nil {
@@ -46,9 +46,18 @@ struct ProfileView: View {
         }
         .background(Color.octocatBackground.ignoresSafeArea())
         #if os(iOS)
-        .toolbar(.hidden, for: .navigationBar)
+        .toolbar(authStore.isAuthenticated || isShowingSidebar ? .hidden : .visible, for: .navigationBar)
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar(isShowingSidebar ? .hidden : .automatic, for: .tabBar)
         #endif
+        .toolbar {
+            if !authStore.isAuthenticated {
+                ToolbarItem(placement: .navigation) {
+                    Button("打开侧边栏", systemImage: "line.3.horizontal", action: openSidebar)
+                        .labelStyle(.iconOnly)
+                }
+            }
+        }
         .overlay {
             if isShowingSidebar {
                 sidebarOverlay
@@ -71,7 +80,7 @@ struct ProfileView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("将清理浏览记录、网络缓存和仓库更新日期，不影响已保存的 Star 与封面设置。")
+            Text("将清理浏览记录、网络缓存和仓库更新日期，不影响 GitHub 上的 Star 和封面设置。")
         }
         .alert("退出登录", isPresented: $isShowingSignOutAlert) {
             Button("退出", role: .destructive) {
@@ -110,7 +119,7 @@ struct ProfileView: View {
         )
     }
 
-    // MARK: - Loading / Error / No Token Layouts
+    // MARK: - Loading / Error
 
     private var loadingLayout: some View {
         ProfileSkeletonView(showTopActionPlaceholders: true) {
@@ -138,100 +147,6 @@ struct ProfileView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var noTokenLayout: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        sidebarMenuButton
-                        Spacer()
-                        changeCoverButton
-                    }
-
-                    HStack(spacing: 14) {
-                        Circle()
-                            .fill(Color.white.opacity(0.18))
-                            .frame(width: 76, height: 76)
-                            .overlay {
-                                Image(systemName: "person.fill")
-                                    .font(.system(size: 32))
-                                    .foregroundStyle(.white.opacity(0.85))
-                            }
-                            .overlay {
-                                Circle().stroke(Color.white.opacity(0.35), lineWidth: 1.5)
-                            }
-
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("未登录 GitHub 账号")
-                                .font(.system(size: 21, weight: .bold))
-                                .foregroundStyle(.white)
-                            Text("登录 GitHub 账号后即可展示个人资料、仓库并同步 Star。")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.white.opacity(0.78))
-                                .fixedSize(horizontal: false, vertical: true)
-                            Button {
-                                authStore.presentLoginSheet()
-                            } label: {
-                                Text("登录 GitHub")
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(Color.octocatAccentRed)
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 6)
-                                    .background(Color.white, in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            .padding(.top, 2)
-                        }
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 22)
-
-                VStack(spacing: 0) {
-                    HStack {
-                        Text("本机 Star (\(starStore.repositories.count))")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(.primary)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 14)
-                    .background(Color.octocatSurface)
-
-                    Divider().opacity(0.4)
-
-                    Group {
-                        if starStore.repositories.isEmpty {
-                            ContentUnavailableView {
-                                Label("暂无 Star 项目", systemImage: "star")
-                            } description: {
-                                Text("轻点星标，将项目保存到本机。")
-                            } actions: {
-                                Button("去发现", action: showDiscover)
-                                    .controlSize(.large)
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(Color.octocatAccentRed)
-                            }
-                            .padding(.vertical, 36)
-                            .frame(maxWidth: .infinity)
-                            .background(Color.octocatSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            .padding(12)
-                        } else {
-                            RepositoryGrid(repositories: starStore.repositories)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 520, alignment: .top)
-                    .background(Color.octocatProfileCanvas)
-                }
-                .clipShape(sheetShape)
-            }
-        }
-        .background(alignment: .top) {
-            coverBackdropLayer
-        }
     }
 
     // MARK: - Authenticated Xiaohongshu-Style Profile Layout
@@ -383,12 +298,14 @@ struct ProfileView: View {
         .padding(.bottom, 22)
     }
 
+    private func openSidebar() {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
+            isShowingSidebar = true
+        }
+    }
+
     private var sidebarMenuButton: some View {
-        Button {
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
-                isShowingSidebar = true
-            }
-        } label: {
+        Button(action: openSidebar) {
             Image(systemName: "line.3.horizontal")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.white)
@@ -741,35 +658,7 @@ struct ProfileView: View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
-                    // 1. Browsing History
-                    Button {
-                        closeSidebar()
-                        isShowingBrowsingHistory = true
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "clock.arrow.circlepath")
-                                .font(.system(size: 16, weight: .regular))
-                                .foregroundStyle(.primary)
-                                .frame(width: 22)
-                            Text("浏览记录")
-                                .font(.system(size: 14.5, weight: .medium))
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            if !historyStore.entries.isEmpty {
-                                Text("\(historyStore.entries.count)")
-                                    .font(.system(size: 12))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 12)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
+                    browsingHistoryButton
 
                     // 2. Inline Appearance Mode Switcher
                     VStack(alignment: .leading, spacing: 10) {
@@ -854,13 +743,12 @@ struct ProfileView: View {
                     }
                     .buttonStyle(.plain)
 
-                    Divider()
-                        .opacity(0.45)
-                        .padding(.vertical, 6)
-                        .padding(.horizontal, 8)
-
-                    // 4. Account
                     if authStore.isAuthenticated {
+                        Divider()
+                            .opacity(0.45)
+                            .padding(.vertical, 6)
+                            .padding(.horizontal, 8)
+
                         if let login = viewModel.user?.login ?? authStore.currentUserLogin {
                             HStack(spacing: 12) {
                                 Image(systemName: "person.circle")
@@ -871,27 +759,6 @@ struct ProfileView: View {
                                     .font(.system(size: 13.5, weight: .medium))
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
-                                Spacer()
-                                if authStore.authMethod == .environment {
-                                    Text(".env")
-                                        .font(.system(size: 10.5, weight: .medium))
-                                        .foregroundStyle(.secondary)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.octocatProfileCanvas, in: Capsule())
-                                }
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                        } else if authStore.authMethod == .environment {
-                            HStack(spacing: 12) {
-                                Image(systemName: "person.circle")
-                                    .font(.system(size: 16, weight: .regular))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 22)
-                                Text("通过 .env 凭据登录")
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(.secondary)
                                 Spacer()
                             }
                             .padding(.horizontal, 10)
@@ -939,29 +806,6 @@ struct ProfileView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                    } else {
-                        Button {
-                            closeSidebar()
-                            authStore.presentLoginSheet()
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "person.crop.circle.badge.plus")
-                                    .font(.system(size: 16, weight: .regular))
-                                    .foregroundStyle(Color.octocatAccentRed)
-                                    .frame(width: 22)
-                                Text("登录 GitHub")
-                                    .font(.system(size: 14.5, weight: .medium))
-                                    .foregroundStyle(Color.octocatAccentRed)
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 12)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
                     }
                 }
                 .padding(.horizontal, 10)
@@ -975,6 +819,33 @@ struct ProfileView: View {
         .frame(maxHeight: .infinity)
         .background(Color.octocatSurface.ignoresSafeArea(edges: .vertical))
         .shadow(color: .black.opacity(0.14), radius: 14, x: 4, y: 0)
+    }
+
+    private var browsingHistoryButton: some View {
+        Button {
+            closeSidebar()
+            isShowingBrowsingHistory = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .frame(width: 22)
+                Text("浏览记录")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                if !historyStore.entries.isEmpty {
+                    Text(historyStore.entries.count.formatted())
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func closeSidebar() {

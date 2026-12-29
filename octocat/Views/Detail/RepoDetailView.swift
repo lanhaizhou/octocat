@@ -297,6 +297,7 @@ struct RepoDetailView: View {
         let foreground = activeColor ?? Color.primary
 
         return Button {
+            guard authStore.requireAuthentication(for: .star) else { return }
             starStore.toggleStar(repository)
         } label: {
             glassCapsuleSurface(tintColor: activeColor) {
@@ -320,6 +321,7 @@ struct RepoDetailView: View {
         .opacity(starStore.isPending(repository) ? 0.55 : 1)
         .animation(.easeInOut(duration: 0.2), value: isStarred)
         .accessibilityLabel(isStarred ? "取消 Star" : "Star")
+        .accessibilityHint(authStore.isAuthenticated ? "将同步到 GitHub 账号" : "打开 GitHub 登录页")
     }
 
     private var bottomForkButton: some View {
@@ -402,7 +404,7 @@ struct RepoDetailView: View {
             .accessibilityLabel("Watch 订阅设置：\(watchState.title)")
         } else {
             Button {
-                authStore.presentLoginSheet(notice: "登录 GitHub 账号后即可管理仓库 Watch 订阅。")
+                authStore.requireAuthentication(for: .watch)
             } label: {
                 watchControlLabel
             }
@@ -885,9 +887,8 @@ struct RepoDetailView: View {
     }
 
     private func handleForkButtonTap() {
-        if !authStore.isAuthenticated {
-            authStore.presentLoginSheet(notice: "登录 GitHub 账号后即可 Fork 仓库。")
-        } else if isOwnRepository {
+        guard authStore.requireAuthentication(for: .fork) else { return }
+        if isOwnRepository {
             actionErrorMessage = "这是你自己的仓库，无需 Fork。"
         } else {
             forkSheetError = nil
@@ -916,6 +917,7 @@ struct RepoDetailView: View {
     }
 
     private func updateWatchState(to newState: RepoWatchState) {
+        guard authStore.requireAuthentication(for: .watch) else { return }
         guard !isUpdatingWatch, newState != watchState else { return }
         Task {
             do {

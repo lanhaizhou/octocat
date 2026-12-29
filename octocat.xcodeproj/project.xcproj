@@ -12,7 +12,6 @@
   },
   "files": [
     { "kind": "folder", "path": "octocat", "target-membership": [ "octocat" ] },
-    { "path": ".env", "target-membership": [ "octocat/resources" ] },
     {
       "kind": "group",
       "name": "Products",
@@ -43,10 +42,6 @@
         "ENABLE_OUTGOING_NETWORK_CONNECTIONS[sdk=macosx*]": "YES",
         "ENABLE_PREVIEWS": "YES",
         "ENABLE_USER_SELECTED_FILES": "readonly",
-        "EXCLUDED_SOURCE_FILE_NAMES[config=Release]": [
-          "$(inherited)",
-          ".env",
-        ],
         "GENERATE_INFOPLIST_FILE": "YES",
         "INFOPLIST_KEY_CFBundleDisplayName": "Octocat",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]": "YES",

@@ -47,7 +47,7 @@ struct BrowsingHistoryView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("清空后无法恢复，不影响已保存的 Star。")
+            Text("清空后无法恢复。")
         }
     }
 
