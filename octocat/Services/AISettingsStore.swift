@@ -30,7 +30,7 @@ final class AISettingsStore {
         credentialStorage: any AICredentialStorage = KeychainAICredentialStorage(),
         defaults: UserDefaults = .standard,
         environmentProvider: @escaping (String) -> String? = { key in
-            AppEnvironment.value(for: key) ?? ProcessInfo.processInfo.environment[key]
+            ProcessInfo.processInfo.environment[key]
         }
     ) {
         self.credentialStorage = credentialStorage

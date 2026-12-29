@@ -74,7 +74,7 @@ struct AISettingsSheet: View {
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("将移除本机 Keychain 中的 API Key 与自定义模型配置。若 .env 中存在开发配置，将自动回退使用。")
+                Text("将移除本机 Keychain 中的 API Key 与自定义模型配置。若环境变量中存在开发配置，将自动回退使用。")
             }
             .onAppear {
                 loadInitialValuesIfNeeded()
@@ -93,7 +93,7 @@ struct AISettingsSheet: View {
                 .font(.system(size: 13))
                 .foregroundStyle(Color.octocatAccentRed)
                 .padding(.top, 1)
-            Text("当前正在使用 .env 中的开发配置，点击保存后将改用此处的配置。")
+            Text("当前正在使用环境变量中的开发配置，点击保存后将改用此处的配置。")
                 .font(.system(size: 12.5))
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)

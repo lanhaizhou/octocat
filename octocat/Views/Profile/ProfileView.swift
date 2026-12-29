@@ -88,11 +88,7 @@ struct ProfileView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-<<<<<<< HEAD
-            Text("将清理浏览记录、网络缓存、仓库更新日期和 AI 速览缓存，不影响已保存的 Star、封面设置与 AI 模型配置。")
-=======
-            Text("将清理浏览记录、网络缓存和仓库更新日期，不影响 GitHub 上的 Star 和封面设置。")
->>>>>>> main
+            Text("将清理浏览记录、网络缓存、仓库更新日期和 AI 速览缓存，不影响 GitHub 上的 Star、封面设置与 AI 模型配置。")
         }
         .alert("退出登录", isPresented: $isShowingSignOutAlert) {
             Button("退出", role: .destructive) {

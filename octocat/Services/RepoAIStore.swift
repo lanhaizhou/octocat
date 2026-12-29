@@ -40,6 +40,7 @@ struct RepoAIConversation: Equatable, Sendable {
     var usedFallbackManifests: Bool = false
     var modelName: String? = nil
     var promptDigest: String? = nil
+    var summaryCacheKey: String? = nil
     var isPreparingContext: Bool = false
     var isGenerating: Bool = false
     var isFromCache: Bool = false
@@ -135,8 +136,7 @@ final class RepoAIStore {
 
         if !forceRefresh {
             if let existing = conversations[repoID],
-               existing.modelName == config.trimmedModel,
-               existing.promptDigest == config.promptDigest {
+               existing.summaryCacheKey == cacheKey {
                 if existing.isGenerating {
                     return
                 }
@@ -163,6 +163,7 @@ final class RepoAIStore {
                     usedFallbackManifests: cached.usedFallbackManifests,
                     modelName: cached.model,
                     promptDigest: config.promptDigest,
+                    summaryCacheKey: cacheKey,
                     isPreparingContext: false,
                     isGenerating: false,
                     isFromCache: true,
@@ -182,6 +183,7 @@ final class RepoAIStore {
             usedFallbackManifests: false,
             modelName: config.trimmedModel,
             promptDigest: config.promptDigest,
+            summaryCacheKey: cacheKey,
             isPreparingContext: true,
             isGenerating: true,
             isFromCache: false,
