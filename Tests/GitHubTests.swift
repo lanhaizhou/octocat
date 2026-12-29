@@ -149,14 +149,46 @@ struct GitHubTests {
         #expect(!feed.hasMorePages)
     }
 
-    @Test func localAndRemoteStarsStaySeparateDuringSync() async throws {
+    @Test func guestCannotReadLegacyStarsOrChangeRepositories() async throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let item = try JSONDecoder().decode(Repository.self, from: Data(repo(1).utf8))
-        let local = StarStore(apiService: service(), defaults: defaults)
-        local.toggleStar(item)
-        #expect(local.displayedStarCount(for: item) == 7)
+        let key = "octocat.saved.repositories.v1"
+        let legacy = try JSONEncoder().encode([item])
+        defaults.set(legacy, forKey: key)
+        StubProtocol.respond = { _ in
+            Issue.record("Guest interaction issued a request")
+            throw URLError(.badURL)
+        }
+
+        let api = service()
+        let stars = StarStore(apiService: api, defaults: defaults)
+        #expect(stars.repositories.isEmpty)
+        #expect(!stars.isStarred(item))
+        stars.toggleStar(item)
+        await stars.syncFromGitHub()
+        #expect(!stars.isStarred(item))
+        #expect(!stars.isPending(item))
+        #expect(stars.displayedStarCount(for: item) == 7)
+        #expect(defaults.data(forKey: key) == legacy)
+
+        let interactions = RepoInteractionStore(apiService: api, defaults: defaults)
+        await #expect(throws: GitHubAPIError.self) {
+            try await interactions.updateWatchState(for: item, to: .watching)
+        }
+        await #expect(throws: GitHubAPIError.self) {
+            try await interactions.forkRepository(item, defaultBranchOnly: true)
+        }
+        #expect(interactions.watchState(for: item) == .notWatching)
+        #expect(!interactions.isForking(item))
+    }
+
+    @Test func githubStarsStayScopedToSignedInAccountDuringSync() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let item = try JSONDecoder().decode(Repository.self, from: Data(repo(1).utf8))
         let remote = StarStore(apiService: service(token: " demo "), defaults: defaults)
         #expect(!remote.isStarred(item))
         var allowSync = false
@@ -180,7 +212,8 @@ struct GitHubTests {
         #expect(remote.syncErrorMessage != nil)
         #expect(remote.isStarred(item))
         #expect(remote.displayedStarCount(for: item) == 8)
-        #expect(StarStore(apiService: service(), defaults: defaults).isStarred(item))
+        #expect(StarStore(apiService: service(token: "demo"), defaults: defaults).isStarred(item))
+        #expect(!StarStore(apiService: service(), defaults: defaults).isStarred(item))
         #expect(!StarStore(apiService: service(token: "other"), defaults: defaults).isStarred(item))
     }
 

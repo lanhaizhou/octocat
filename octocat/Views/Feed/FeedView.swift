@@ -6,6 +6,7 @@ struct FeedView: View {
     @Environment(AuthStore.self) private var authStore
     @State private var isSearchBarPresented = false
     @State private var isShowingChannelSheet = false
+    @State private var openFollowingAfterLogin = false
     @State private var discoverScrollPosition = ScrollPosition(edge: .top)
     @State private var followingScrollPosition = ScrollPosition(edge: .top)
 
@@ -68,6 +69,13 @@ struct FeedView: View {
         .onAppear {
             viewModel.loadInitialIfNeeded()
         }
+        .onChange(of: authStore.isShowingLoginSheet) { _, isPresented in
+            guard !isPresented, openFollowingAfterLogin else { return }
+            openFollowingAfterLogin = false
+            if authStore.isAuthenticated {
+                viewModel.selectTopTab(.following)
+            }
+        }
         .onChange(of: viewModel.selectedTopTab) { _, _ in
             scrollFeedToTop()
         }
@@ -103,6 +111,10 @@ struct FeedView: View {
                 ForEach(HomeFeedTab.allCases) { tab in
                     let isSelected = viewModel.selectedTopTab == tab
                     Button {
+                        if tab == .following, !authStore.requireAuthentication(for: .following) {
+                            openFollowingAfterLogin = true
+                            return
+                        }
                         if viewModel.selectedTopTab == tab && !viewModel.isSearching {
                             scrollFeedToTop()
                         } else {
@@ -292,29 +304,7 @@ struct FeedView: View {
         let activeError = viewModel.selectedFollowingLogin != nil
             ? viewModel.selectedUserErrorMessage
             : viewModel.followingErrorMessage
-        if !viewModel.hasGitHubToken {
-            ContentUnavailableView {
-                Label("登录后查看关注动态", systemImage: "person.2")
-            } description: {
-                Text("登录你的 GitHub 账号后，即可按最近更新追踪关注开发者的原创仓库。")
-            } actions: {
-                VStack(spacing: 10) {
-                    Button("登录 GitHub") {
-                        authStore.presentLoginSheet(notice: "登录后即可查看关注开发者的原创仓库。")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.octocatAccentRed)
-
-                    Button("去发现") {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                            viewModel.selectTopTab(.discover)
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if (viewModel.isLoadingFollowing || viewModel.isLoadingSelectedUser) && repos.isEmpty {
+        if (viewModel.isLoadingFollowing || viewModel.isLoadingSelectedUser) && repos.isEmpty {
             skeletonMasonryView
         } else if let errorMessage = activeError, repos.isEmpty {
             ContentUnavailableView {

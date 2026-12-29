@@ -47,7 +47,7 @@ struct ReceivedStars: Sendable {
 protocol GitHubAuthProviding: Sendable {
     var hasToken: Bool { get }
     var cacheScope: String { get }
-    var canRefresh: Bool { get }
+    var sessionRevision: UUID { get }
     func validAccessToken() async throws -> String?
     func refreshAfterUnauthorized(failedToken: String) async throws -> String?
 }
@@ -57,12 +57,12 @@ struct StaticGitHubAuthProvider: GitHubAuthProviding {
     let cacheScope: String
 
     var hasToken: Bool { !token.isEmpty }
-    var canRefresh: Bool { false }
+    let sessionRevision = UUID()
 
     init(token: String?) {
         let trimmed = token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         self.token = trimmed
-        // 保留原有本机收藏，按凭据隔离远端缓存。Token 本身不写入偏好设置。
+        // 按凭据隔离远端缓存。Token 本身不写入偏好设置。
         self.cacheScope = trimmed.isEmpty ? "" : "." + Data(SHA256.hash(data: Data(trimmed.utf8))).base64EncodedString()
     }
 
@@ -654,6 +654,7 @@ struct GitHubAPIService: Sendable {
         body: Data? = nil,
         cachePolicy: URLRequest.CachePolicy = .reloadIgnoringLocalCacheData
     ) async throws -> Data {
+        let revision = authProvider.sessionRevision
         let token = try await authProvider.validAccessToken()
         let (data, httpResponse) = try await executeRequest(
             url: url,
@@ -663,9 +664,10 @@ struct GitHubAPIService: Sendable {
             token: token
         )
 
+        // 旧账号的请求不能触发新账号的重试或退出。静默续期不会改变会话版本。
         if httpResponse.statusCode == 401,
            let failedToken = token,
-           authProvider.canRefresh,
+           revision == authProvider.sessionRevision,
            let refreshedToken = try await authProvider.refreshAfterUnauthorized(failedToken: failedToken),
            !refreshedToken.isEmpty {
             let (retryData, retryResponse) = try await executeRequest(

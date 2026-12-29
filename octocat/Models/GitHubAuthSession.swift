@@ -4,7 +4,6 @@ import Foundation
 enum GitHubAuthMethod: String, Codable, Hashable, Sendable {
     case deviceFlow
     case personalAccessToken
-    case environment
 }
 
 struct GitHubAuthSession: Codable, Equatable, Sendable {
@@ -40,8 +39,7 @@ struct GitHubAuthSession: Codable, Equatable, Sendable {
     }
 
     var cacheScope: String {
-        if method != .environment,
-           let login = userLogin?.trimmingCharacters(in: .whitespacesAndNewlines),
+        if let login = userLogin?.trimmingCharacters(in: .whitespacesAndNewlines),
            !login.isEmpty {
             return ".user." + login.lowercased()
         }
