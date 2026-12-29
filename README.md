@@ -22,7 +22,7 @@
   <a href="#数据说明">数据说明</a>
 </p>
 
-原生 SwiftUI 打造的 GitHub 开源发现客户端，**零第三方依赖**。借鉴小红书的双列瀑布流与沉浸式卡片体验，让你像刷图文社区一样轻松发现好项目、追踪关注开发者的最新动态，并顺手阅读 README、同步管理 Star / Watch / Fork。
+原生 SwiftUI 打造的 GitHub 开源发现客户端，**零第三方依赖**。借鉴小红书的双列瀑布流与沉浸式卡片体验，让你像刷图文社区一样轻松发现好项目、追踪关注开发者的最新动态，并顺手阅读 README、使用 **AI 速览与源码追问**、同步管理 Star / Watch / Fork。
 
 ---
 
@@ -30,29 +30,37 @@
 
 <table>
   <tr>
-    <td align="center" width="33%">
+    <td align="center" width="25%">
       <img src="./docs/images/discover.png" alt="发现" width="100%" /><br />
       <sub><b>发现</b></sub>
     </td>
-    <td align="center" width="33%">
+    <td align="center" width="25%">
       <img src="./docs/images/following.png" alt="关注" width="100%" /><br />
       <sub><b>关注</b></sub>
     </td>
-    <td align="center" width="33%">
+    <td align="center" width="25%">
       <img src="./docs/images/ranking.png" alt="热榜" width="100%" /><br />
       <sub><b>热榜</b></sub>
     </td>
+    <td align="center" width="25%">
+      <img src="./docs/images/channels.png" alt="频道管理" width="100%" /><br />
+      <sub><b>频道管理</b></sub>
+    </td>
   </tr>
   <tr>
-    <td align="center" width="33%">
+    <td align="center" width="25%">
       <img src="./docs/images/detail.png" alt="仓库详情" width="100%" /><br />
       <sub><b>仓库详情</b></sub>
     </td>
-    <td align="center" width="33%">
+    <td align="center" width="25%">
+      <img src="./docs/images/ai-summary.png" alt="AI 速览" width="100%" /><br />
+      <sub><b>AI 速览</b></sub>
+    </td>
+    <td align="center" width="25%">
       <img src="./docs/images/profile.png" alt="用户主页" width="100%" /><br />
       <sub><b>用户主页</b></sub>
     </td>
-    <td align="center" width="33%">
+    <td align="center" width="25%">
       <img src="./docs/images/activity.png" alt="动态时间线" width="100%" /><br />
       <sub><b>动态时间线</b></sub>
     </td>
@@ -63,7 +71,7 @@
 
 ### 首页（发现 & 关注）
 - **错落瀑布流与多风格封面**：双列卡片自动呈现 Open Graph 预览图、荧光笔语录卡与暗色海报三种风格，即使没有自定义封面图的仓库也能保持丰富的视觉层次。
-- **双池推荐与频道切换**：支持 `推荐`、`TypeScript`、`Python`、`Go`、`Rust`、`Swift` 频道切换与关键词搜索；发现流同时融合「近期活跃」与「近期新秀」双搜索池，下拉即可「换一批」并避开已浏览页码。
+- **双池推荐与自定义频道管理**：默认提供 `推荐`、`TypeScript`、`Python`、`Go`、`Rust`、`Swift` 频道，支持点击展开按钮进入频道管理，拖拽排序、增删预设频道并添加自定义关键词 / 编程语言频道；发现流同时融合「近期活跃」与「近期新秀」双搜索池，下拉即可「换一批」并避开已浏览页码。
 - **关注动态流**：按最近推送时间汇总关注开发者的原创仓库（自动排除 Fork）；顶部头像栏支持点击筛选单个开发者，再次点击恢复全部。
 
 ### 热榜
@@ -71,7 +79,7 @@
 
 ### 仓库详情 & 发布者主页
 - **原生 README 阅读器**：自研零依赖 Markdown 解析器，原生渲染标题、代码块、表格、任务列表、GitHub Alerts 与图片/徽章排布，并支持点击相对链接直接切换阅读仓库内的其他 `.md` 文档。
-- **AI 速览与多轮追问**：详情页右上角一键唤起 **AI 速览**（OpenAI 兼容接口，支持 SSE 流式输出），自动总结项目定位、核心亮点、技术栈与上手方式；自动折叠展示推理模型的 `reasoning_content` 思考过程；底部常驻输入框支持围绕项目继续多轮追问（当前打开其他 `.md` 文档时也会作为追问参考）；README 缺失或过短时自动补拉根目录结构与关键清单文件。
+- **AI 速览与源码追问**：详情页右上角一键唤起 **AI 速览**（OpenAI 兼容接口，支持 SSE 流式输出），拉取仓库文件树并按需读取源码，以清爽的编辑风格 Markdown（自动过滤装饰性 Emoji）总结项目定位、核心亮点、技术栈与上手方式；自动折叠展示推理模型的 `reasoning_content` 思考过程；底部常驻输入框支持围绕项目继续多轮追问并展示「参考源码」出处（当前打开其他 `.md` 文档时也会作为追问参考）；README 缺失或过短时自动补拉根目录结构与关键清单/入口文件。
 - **快捷互动**：支持一键复制仓库全名、分享链接，以及在底部操作 **Star**、**Watch** 和 **Fork**。
 - **发布者主页**：点击卡片底部、热榜行或详情页顶部的发布者头像/昵称即可进入个人或组织主页，查看公开仓库与动态时间线；个人主页还会展示公开的 Star 列表。
 
@@ -84,7 +92,7 @@
   - **清除缓存**：显示本地缓存大小，确认后清理浏览记录、网络响应缓存、仓库更新日期缓存与 AI 速览缓存（不影响已保存的 Star、封面设置与 AI 模型配置）。
 
 ### 体验细节
-- **匿名即用**：无需配置 Token 即可浏览发现页、热榜、搜索、阅读 README 并使用本机收藏；配置 Token 后自动解锁关注流与云端同步。
+- **免登录即用，按需授权**：无需登录即可浏览发现页、热榜、搜索、阅读 README 与查看公开主页；访问关注流或操作 Star / Watch / Fork 时自动唤起统一登录页，凭据加密保存于系统 Keychain。
 - **流畅过渡与多端适配**：全应用页面与 Tab 切换采用统一骨架屏过渡，无冗余加载文案；原生适配浅色 / 深色模式，支持 iOS、macOS 与 visionOS 编译。
 
 ## 快速开始
@@ -104,7 +112,7 @@ open octocat.xcodeproj
 在 Xcode 中选择 `octocat` Scheme 与目标模拟器或设备直接运行；真机调试时在 **Signing & Capabilities** 中按需选择自己的开发团队。
 
 > [!TIP]
-> 不配置 Token 时应用会以**匿名模式**运行，可直接刷发现页、看热榜、读 README，并将 Star 保存在本机。
+> 无需登录即可直接刷发现页、看热榜、搜索、阅读 README 并查看公开主页。
 
 ### 2. 登录 GitHub 账号（可选）
 
@@ -112,32 +120,21 @@ open octocat.xcodeproj
 
 - **方式一：GitHub 设备码授权（Device Flow，推荐）**
   1. 在 [GitHub Developer Settings](https://github.com/settings/applications/new) 创建一个 OAuth App，勾选 **Enable Device Flow**（无需 `client_secret`）。
-  2. 复制根目录 `.env.example` 为 `.env`（已有文件会被保留）：
-     ```sh
-     cp -n .env.example .env
-     ```
-  3. 填入公开的 `Client ID`：
-     ```env
-     GITHUB_OAUTH_CLIENT_ID=your_oauth_app_client_id
-     ```
-     Release 构建会排除 `.env`；对外分发前可将公开的 `Client ID` 写入 [`GitHubOAuthConfig.defaultClientID`](./octocat/Services/GitHubOAuthConfig.swift) 或 `Info.plist` 的 `GITHUB_OAUTH_CLIENT_ID`。
-  4. 启动应用后在「我」、首页「关注」或详情页 Watch/Fork 入口点击 **「登录 GitHub」**，按引导复制 8 位验证码前往 GitHub 官方页完成授权即可。
+  2. 将公开的 `Client ID` 写入 [`GitHubOAuthConfig.defaultClientID`](./octocat/Services/GitHubOAuthConfig.swift) 或 `Info.plist` 的 `GITHUB_OAUTH_CLIENT_ID`；若未预置，也可直接在登录页切换至设备码模式后输入 `Client ID`。
+  3. 启动应用后在「我」、首页「关注」或详情页 Star / Watch / Fork 入口点击 **「登录 GitHub」**，按引导复制 8 位验证码前往 GitHub 官方页完成授权即可。
 
-- **方式二：Personal Access Token（应用内折叠入口）**
-  在登录页底部展开「使用 Personal Access Token 登录」，直接粘贴含 `read:user`、`public_repo`、`notifications` 权限的 Classic Token，验证通过后存入 Keychain。
-
-- **方式三：`.env` / 环境变量回退（仅开发调试）**
-  若 Keychain 中尚未登录，可在 `.env` 中配置 `GITHUB_TOKEN=your_github_personal_access_token`（或同名启动环境变量）作为回退凭据；退出登录后本次运行不会再次回退读取 `.env`。
+- **方式二：Personal Access Token（应用内登录）**
+  在登录页点击「使用个人访问令牌登录」，直接粘贴含 `read:user`、`public_repo`、`notifications` 权限的 Classic Token，验证通过后存入 Keychain。
 
 ### 3. 配置 AI 速览模型（可选）
 
 - **方式一：应用内配置（推荐）**
   在「我」侧边栏打开 **「AI 模型设置」**（或首次在详情页点击右上角 `sparkles` 图标时按引导进入），选择预设模板（OpenAI / DeepSeek / 通义千问 / Gemini / OpenRouter / 本地 Ollama / 自定义）并填写接口地址、Model 与 API Key（加密存于 Keychain，本地 Ollama 可留空），点击「测试连接」验证后保存即可。
-- **方式二：`.env` 开发回退**
-  未在应用内保存配置时，可在 `.env` 或启动环境变量中设置 `AI_API_BASE_URL`、`AI_API_KEY`、`AI_MODEL` 作为默认回退。
+- **方式二：启动环境变量回退（仅开发调试）**
+  未在应用内保存配置时，可在 Xcode Scheme 的启动环境变量中设置 `AI_API_BASE_URL`、`AI_API_KEY`、`AI_MODEL` 作为默认回退。
 
 > [!WARNING]
-> `.env` 已被 `.gitignore` 忽略，且 Release 构建会自动排除该文件；但 Debug 应用包会包含 `.env`，**请勿分发含有个人 `GITHUB_TOKEN` 或 `AI_API_KEY` 的 Debug 构建产物**。
+> 请勿将个人 GitHub Token 或 AI API Key 硬编码进源码或随构建产物分发；应用内配置的凭据均加密保存在系统 Keychain 中。
 
 ## 架构与测试
 
