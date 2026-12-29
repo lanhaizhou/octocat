@@ -5,13 +5,19 @@ import UIKit
 import AppKit
 #endif
 
+enum MarkdownRenderStyle: Sendable, Equatable {
+    case readme
+    case editorial
+}
+
 struct MarkdownView: View {
     let blocks: [MarkdownBlock]
+    var style: MarkdownRenderStyle = .readme
 
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: style == .editorial ? 10 : 12) {
             ForEach(blocks.enumerated(), id: \.element.id) { index, block in
                 blockView(for: block, isFirst: index == 0)
             }
@@ -29,9 +35,9 @@ struct MarkdownView: View {
 
         case .paragraph(_, let text):
             inlineText(text)
-                .font(.system(size: 14))
+                .font(.system(size: style == .editorial ? 15 : 14))
                 .foregroundStyle(.primary)
-                .lineSpacing(4)
+                .lineSpacing(style == .editorial ? 5.5 : 4)
                 .fixedSize(horizontal: false, vertical: true)
 
         case .codeBlock(_, let language, let code):
@@ -61,21 +67,37 @@ struct MarkdownView: View {
     // MARK: - Headings
 
     private func headingView(level: Int, text: String, isFirst: Bool) -> some View {
-        let style = headingStyle(for: level)
+        let heading = headingStyle(for: level)
+        let topPadding: CGFloat
+        if isFirst {
+            topPadding = 0
+        } else if style == .editorial {
+            topPadding = level <= 2 ? 18 : 12
+        } else {
+            topPadding = level <= 2 ? 6 : 3
+        }
         return VStack(alignment: .leading, spacing: 6) {
             inlineText(text)
-                .font(.system(size: style.size, weight: style.weight))
-                .foregroundStyle(style.color)
+                .font(.system(size: heading.size, weight: heading.weight))
+                .foregroundStyle(heading.color)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if level <= 2 {
+            if style == .readme && level <= 2 {
                 Divider()
             }
         }
-        .padding(.top, isFirst ? 0 : (level <= 2 ? 6 : 3))
+        .padding(.top, topPadding)
     }
 
     private func headingStyle(for level: Int) -> (size: CGFloat, weight: Font.Weight, color: Color) {
+        if style == .editorial {
+            switch level {
+            case 1: return (18, .bold, .primary)
+            case 2: return (16.5, .semibold, .primary)
+            case 3: return (15, .semibold, .primary)
+            default: return (14, .semibold, .primary)
+            }
+        }
         switch level {
         case 1: return (19, .bold, .primary)
         case 2: return (17, .bold, .primary)
@@ -137,14 +159,14 @@ struct MarkdownView: View {
     // MARK: - Lists
 
     private func listView(items: [MarkdownListItem]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: style == .editorial ? 8 : 6) {
             ForEach(items) { item in
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
                     listMarker(for: item)
                     inlineText(item.text)
-                        .font(.system(size: 14))
+                        .font(.system(size: style == .editorial ? 15 : 14))
                         .foregroundStyle(.primary)
-                        .lineSpacing(3.5)
+                        .lineSpacing(style == .editorial ? 4.5 : 3.5)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.leading, CGFloat(min(item.indent, 4)) * 14)
@@ -157,22 +179,29 @@ struct MarkdownView: View {
         switch item.kind {
         case .bullet:
             Text(item.indent > 0 ? "◦" : "•")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .font(.system(size: style == .editorial ? 15 : 14, weight: .semibold))
+                .foregroundStyle(style == .editorial ? Color.secondary.opacity(0.75) : .secondary)
                 .frame(minWidth: 12, alignment: .center)
 
         case .ordered(let number):
             Text("\(number).")
-                .font(.system(size: 13.5, weight: .medium))
+                .font(.system(size: style == .editorial ? 14 : 13.5, weight: .medium))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
                 .frame(minWidth: 18, alignment: .trailing)
 
         case .task(let checked):
-            Image(systemName: checked ? "checkmark.square.fill" : "square")
-                .font(.system(size: 13))
-                .foregroundStyle(checked ? Color.green : .secondary)
-                .frame(minWidth: 16, alignment: .center)
+            if style == .editorial {
+                Text(item.indent > 0 ? "◦" : "•")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.secondary.opacity(0.75))
+                    .frame(minWidth: 12, alignment: .center)
+            } else {
+                Image(systemName: checked ? "checkmark.square.fill" : "square")
+                    .font(.system(size: 13))
+                    .foregroundStyle(checked ? Color.green : .secondary)
+                    .frame(minWidth: 16, alignment: .center)
+            }
         }
     }
 

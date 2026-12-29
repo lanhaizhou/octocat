@@ -327,3 +327,20 @@ struct RepositoryContentEntry: Codable, Hashable, Sendable {
     var isDirectory: Bool { type == "dir" }
     var isFile: Bool { type == "file" }
 }
+
+struct RepositoryTreeEntry: Codable, Hashable, Sendable {
+    let path: String
+    let type: String
+    let size: Int?
+
+    var isFile: Bool { type == "blob" }
+    var isDirectory: Bool { type == "tree" }
+    var fileName: String {
+        path.split(separator: "/").last.map(String.init) ?? path
+    }
+}
+
+struct RepositoryTreeResponse: Decodable, Sendable {
+    let tree: [RepositoryTreeEntry]
+    let truncated: Bool?
+}

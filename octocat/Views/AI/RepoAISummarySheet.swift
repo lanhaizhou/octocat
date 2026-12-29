@@ -39,7 +39,7 @@ struct RepoAISummarySheet: View {
                     chatView
                 }
             }
-            .background(Color.octocatProfileCanvas)
+            .background(Color.octocatSurface)
             .navigationTitle("AI 速览")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -126,11 +126,11 @@ struct RepoAISummarySheet: View {
 
     private var unconfiguredView: some View {
         ContentUnavailableView {
-            Label("尚未配置 AI 模型", systemImage: "sparkles")
+            Label("尚未配置 AI 模型", systemImage: "slider.horizontal.3")
         } description: {
-            Text("配置任意 OpenAI 兼容接口（如 OpenAI、DeepSeek、通义千问、Gemini 或本地 Ollama）后，即可一键生成项目速览并继续追问。")
+            Text("配置任意 OpenAI 兼容接口后，即可生成项目速览并继续追问。")
         } actions: {
-            Button("前往配置 AI 模型") {
+            Button("前往配置") {
                 isShowingSettings = true
             }
             .buttonStyle(.borderedProminent)
@@ -139,24 +139,29 @@ struct RepoAISummarySheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Main Chat View
+    // MARK: - Main Reading & Chat Flow
 
     private var chatView: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    repositoryHeaderStrip
-
+                VStack(alignment: .leading, spacing: 0) {
                     if conversation.isPreparingContext && conversation.messages.isEmpty {
-                        preparingContextCard
+                        AISummarySkeletonView(statusText: conversation.statusMessage ?? "正在分析仓库...")
                     }
 
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        ForEach(conversation.messages) { message in
+                    LazyVStack(alignment: .leading, spacing: 18) {
+                        ForEach(conversation.messages.enumerated(), id: \.element.id) { index, message in
                             if message.role == .user {
-                                userMessageBubble(message)
+                                VStack(alignment: .leading, spacing: 16) {
+                                    if index > 0 {
+                                        Divider()
+                                            .opacity(0.3)
+                                            .padding(.top, 8)
+                                    }
+                                    userMessageBubble(message)
+                                }
                             } else {
-                                assistantMessageCard(message)
+                                assistantMessageSection(message)
                             }
                         }
                     }
@@ -165,10 +170,13 @@ struct RepoAISummarySheet: View {
                         .frame(height: 1)
                         .id("ai-chat-bottom")
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 16)
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+                .padding(.bottom, 20)
             }
+            #if os(iOS)
+            .scrollDismissesKeyboard(.interactively)
+            #endif
             .onChange(of: conversation.messages.count) { _, _ in
                 withAnimation(.easeOut(duration: 0.2)) {
                     proxy.scrollTo("ai-chat-bottom", anchor: .bottom)
@@ -187,104 +195,25 @@ struct RepoAISummarySheet: View {
         }
     }
 
-    private var repositoryHeaderStrip: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(Color.octocatAccentRed)
-
-                Text(repository.fullName)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(Color.primary)
-                    .lineLimit(1)
-
-                Spacer(minLength: 4)
-
-                if let model = conversation.modelName ?? settingsStore.activeConfiguration?.trimmedModel {
-                    Text(model)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.octocatSurface, in: Capsule())
-                }
-            }
-
-            if conversation.isFromCache || conversation.usedFallbackManifests {
-                HStack(spacing: 6) {
-                    if conversation.isFromCache {
-                        metaBadge(text: "来自缓存", systemImage: "clock")
-                    }
-                    if conversation.usedFallbackManifests {
-                        metaBadge(text: "已结合目录结构分析", systemImage: "folder")
-                    }
-                }
-            }
-        }
-    }
-
-    private func metaBadge(text: String, systemImage: String) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: systemImage)
-                .font(.system(size: 10, weight: .medium))
-            Text(text)
-                .font(.system(size: 11, weight: .medium))
-        }
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(Color.octocatSurface, in: Capsule())
-    }
-
-    private var preparingContextCard: some View {
-        HStack(spacing: 10) {
-            ProgressView()
-                .controlSize(.small)
-            Text("正在整理仓库上下文...")
-                .font(.system(size: 13.5))
-                .foregroundStyle(.secondary)
-            Spacer()
-        }
-        .padding(16)
-        .background(
-            Color.octocatSurface,
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-        )
-    }
-
     private func userMessageBubble(_ message: RepoAIMessage) -> some View {
         HStack {
-            Spacer(minLength: 40)
+            Spacer(minLength: 48)
             Text(message.content)
-                .font(.system(size: 14.5))
+                .font(.system(size: 15))
                 .foregroundStyle(Color.primary)
-                .lineSpacing(3.5)
+                .lineSpacing(4)
                 .textSelection(.enabled)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .background(
-                    Color.octocatAccentRed.opacity(0.10),
-                    in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    Color.octocatProfileCanvas,
+                    in: RoundedRectangle(cornerRadius: 18, style: .continuous)
                 )
         }
     }
 
-    private func assistantMessageCard(_ message: RepoAIMessage) -> some View {
+    private func assistantMessageSection(_ message: RepoAIMessage) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            if message.isSummary {
-                HStack(spacing: 6) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color.octocatAccentRed)
-                    Text("项目速览")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color.primary)
-                    Spacer()
-                }
-            }
-
             if !message.reasoning.isEmpty {
                 reasoningSection(for: message)
             }
@@ -294,23 +223,19 @@ struct RepoAISummarySheet: View {
             } else if message.isStreaming && message.reasoning.isEmpty {
                 HStack(spacing: 8) {
                     ProgressView()
-                        .controlSize(.small)
-                    Text(conversation.isPreparingContext ? "正在整理仓库上下文..." : "正在生成...")
+                        .controlSize(.mini)
+                    Text(conversation.statusMessage ?? (conversation.isPreparingContext ? "正在分析仓库..." : "正在生成..."))
                         .font(.system(size: 13.5))
                         .foregroundStyle(.secondary)
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 6)
             }
 
             if let errorMessage = message.errorMessage, !errorMessage.isEmpty {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.orange)
-                        .padding(.top, 2)
+                HStack(alignment: .top, spacing: 12) {
                     Text(errorMessage)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.primary)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
                     Button("重试") {
@@ -320,11 +245,12 @@ struct RepoAISummarySheet: View {
                             supplementaryDocument: supplementaryDocument
                         )
                     }
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color.octocatAccentRed)
                     .buttonStyle(.plain)
                 }
-                .padding(10)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
                 .background(
                     Color.octocatProfileCanvas,
                     in: RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -332,32 +258,37 @@ struct RepoAISummarySheet: View {
             }
 
             if !message.isStreaming && !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                HStack {
-                    Button {
-                        copyMessage(message)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: copiedMessageID == message.id ? "checkmark" : "doc.on.doc")
-                                .font(.system(size: 11, weight: .medium))
-                            Text(copiedMessageID == message.id ? "已复制" : "复制")
-                                .font(.system(size: 12, weight: .medium))
-                        }
-                        .foregroundStyle(copiedMessageID == message.id ? Color.green : .secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("复制回答")
-
-                    Spacer()
-                }
-                .padding(.top, 2)
+                assistantFooter(message)
             }
         }
-        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            Color.octocatSurface,
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-        )
+    }
+
+    private func assistantFooter(_ message: RepoAIMessage) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            if !message.referencedFiles.isEmpty {
+                let fileNames = message.referencedFiles.map {
+                    $0.split(separator: "/").last.map(String.init) ?? $0
+                }
+                Text("参考源码：\(fileNames.joined(separator: "、"))")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .help(message.referencedFiles.joined(separator: "\n"))
+                    .accessibilityLabel("参考源码：\(message.referencedFiles.joined(separator: "、"))")
+            }
+
+            Spacer(minLength: 8)
+
+            Button(copiedMessageID == message.id ? "已复制" : "复制") {
+                copyMessage(message)
+            }
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(copiedMessageID == message.id ? Color.primary : .secondary)
+            .buttonStyle(.plain)
+            .accessibilityLabel(copiedMessageID == message.id ? "已复制回答" : "复制回答")
+        }
+        .padding(.top, 6)
     }
 
     private func reasoningSection(for message: RepoAIMessage) -> some View {
@@ -370,21 +301,12 @@ struct RepoAISummarySheet: View {
                     explicitReasoningExpanded[message.id] = !isExpanded
                 }
             } label: {
-                HStack(spacing: 6) {
-                    if isThinking {
-                        ProgressView()
-                            .controlSize(.mini)
-                    } else {
-                        Image(systemName: "cpu")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
+                HStack(spacing: 5) {
                     Text(isThinking ? "思考中..." : "思考过程")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(.secondary)
-                    Spacer()
                     Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.tertiary)
                 }
                 .contentShape(Rectangle())
@@ -393,91 +315,90 @@ struct RepoAISummarySheet: View {
 
             if isExpanded {
                 Text(message.reasoning)
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 13))
                     .foregroundStyle(.secondary)
-                    .lineSpacing(3)
+                    .lineSpacing(4)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 12)
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(Color.primary.opacity(0.12))
+                            .frame(width: 2)
+                    }
             }
         }
-        .padding(10)
-        .background(
-            Color.octocatProfileCanvas,
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-        )
     }
 
     // MARK: - Bottom Input Area
 
     private var bottomInputArea: some View {
-        VStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             Divider()
-                .opacity(0.4)
+                .opacity(0.25)
 
-            if let supplementaryDocument,
-               let label = supplementaryDocument.path ?? supplementaryDocument.name,
-               !label.isEmpty {
-                HStack(spacing: 5) {
-                    Image(systemName: "doc.text")
-                        .font(.system(size: 10.5))
-                    Text("追问将参考当前打开的文档：\(label)")
-                        .font(.system(size: 11))
+            VStack(alignment: .leading, spacing: 6) {
+                if let supplementaryDocument,
+                   let label = supplementaryDocument.path ?? supplementaryDocument.name,
+                   !label.isEmpty {
+                    Text("参考当前文档：\(label)")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.tertiary)
                         .lineLimit(1)
-                    Spacer()
+                        .padding(.horizontal, 4)
                 }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 16)
-            }
 
-            HStack(alignment: .bottom, spacing: 10) {
-                TextField("继续追问这个项目...", text: $inputText, axis: .vertical)
-                    .font(.system(size: 14.5))
-                    .lineLimit(1...4)
-                    .focused($isInputFocused)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(
-                        Color.octocatProfileCanvas,
-                        in: RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    )
-                    .onSubmit {
-                        if !conversation.isGenerating && !trimmedInput.isEmpty {
-                            sendFollowUp()
+                HStack(alignment: .bottom, spacing: 8) {
+                    TextField("追问实现细节、架构或用法...", text: $inputText, axis: .vertical)
+                        .font(.system(size: 15))
+                        .lineLimit(1...4)
+                        .focused($isInputFocused)
+                        .padding(.leading, 10)
+                        .padding(.vertical, 6)
+                        .onSubmit {
+                            if !conversation.isGenerating && !trimmedInput.isEmpty {
+                                sendFollowUp()
+                            }
                         }
-                    }
 
-                if conversation.isGenerating {
-                    Button {
-                        aiStore.stopGeneration(for: repository.id)
-                    } label: {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 36, height: 36)
-                            .background(Color.octocatAccentRed, in: Circle())
+                    if conversation.isGenerating {
+                        Button {
+                            aiStore.stopGeneration(for: repository.id)
+                        } label: {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 11.5, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 32, height: 32)
+                                .background(Color.octocatAccentRed, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("停止生成")
+                    } else {
+                        Button {
+                            sendFollowUp()
+                        } label: {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 32, height: 32)
+                                .background(
+                                    trimmedInput.isEmpty ? Color.secondary.opacity(0.28) : Color.octocatAccentRed,
+                                    in: Circle()
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(trimmedInput.isEmpty)
+                        .accessibilityLabel("发送追问")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("停止生成")
-                } else {
-                    Button {
-                        sendFollowUp()
-                    } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 36, height: 36)
-                            .background(
-                                trimmedInput.isEmpty ? Color.secondary.opacity(0.35) : Color.octocatAccentRed,
-                                in: Circle()
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(trimmedInput.isEmpty)
-                    .accessibilityLabel("发送追问")
                 }
+                .padding(6)
+                .background(
+                    Color.octocatProfileCanvas,
+                    in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+                )
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 10)
         }
         .background(Color.octocatSurface)
     }
@@ -521,6 +442,54 @@ struct RepoAISummarySheet: View {
     }
 }
 
+private struct AISummarySkeletonView: View {
+    let statusText: String
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isAnimating = false
+
+    private var shimmerColor: Color {
+        Color.primary.opacity(isAnimating ? 0.05 : 0.10)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text(statusText)
+                .font(.system(size: 13.5))
+                .foregroundStyle(.secondary)
+
+            skeletonGroup(titleWidth: 96, lineWidths: [1.0, 0.72])
+            skeletonGroup(titleWidth: 124, lineWidths: [0.95, 0.88, 0.64])
+            skeletonGroup(titleWidth: 112, lineWidths: [0.9, 0.58])
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 4)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) {
+                isAnimating = true
+            }
+        }
+    }
+
+    private func skeletonGroup(titleWidth: CGFloat, lineWidths: [CGFloat]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(shimmerColor)
+                .frame(width: titleWidth, height: 15)
+
+            ForEach(lineWidths.indices, id: \.self) { index in
+                GeometryReader { proxy in
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(shimmerColor)
+                        .frame(width: proxy.size.width * lineWidths[index], height: 12)
+                }
+                .frame(height: 12)
+            }
+        }
+    }
+}
+
 private struct StreamingMarkdownView: View {
     let markdown: String
     let isStreaming: Bool
@@ -530,15 +499,19 @@ private struct StreamingMarkdownView: View {
     @State private var lastParseAt = Date.distantPast
     @State private var parseTask: Task<Void, Never>?
 
+    private var sanitizedMarkdown: String {
+        RepoContextBuilder.stripDecorativeEmoji(markdown)
+    }
+
     var body: some View {
         Group {
             if !blocks.isEmpty {
-                MarkdownView(blocks: blocks)
+                MarkdownView(blocks: blocks, style: .editorial)
             } else {
-                Text(markdown)
-                    .font(.system(size: 14))
+                Text(sanitizedMarkdown)
+                    .font(.system(size: 15))
                     .foregroundStyle(.primary)
-                    .lineSpacing(4)
+                    .lineSpacing(5.5)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -560,7 +533,7 @@ private struct StreamingMarkdownView: View {
     }
 
     private func scheduleParse(immediate: Bool) {
-        let targetText = markdown
+        let targetText = sanitizedMarkdown
         guard targetText != lastParsedText else { return }
         if targetText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             parseTask?.cancel()

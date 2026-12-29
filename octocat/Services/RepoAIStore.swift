@@ -14,6 +14,7 @@ struct RepoAIMessage: Identifiable, Equatable, Sendable {
     var isStreaming: Bool
     var isSummary: Bool
     var errorMessage: String?
+    var referencedFiles: [String]
 
     init(
         id: UUID = UUID(),
@@ -22,7 +23,8 @@ struct RepoAIMessage: Identifiable, Equatable, Sendable {
         reasoning: String = "",
         isStreaming: Bool = false,
         isSummary: Bool = false,
-        errorMessage: String? = nil
+        errorMessage: String? = nil,
+        referencedFiles: [String] = []
     ) {
         self.id = id
         self.role = role
@@ -31,6 +33,7 @@ struct RepoAIMessage: Identifiable, Equatable, Sendable {
         self.isStreaming = isStreaming
         self.isSummary = isSummary
         self.errorMessage = errorMessage
+        self.referencedFiles = referencedFiles
     }
 }
 
@@ -38,6 +41,10 @@ struct RepoAIConversation: Equatable, Sendable {
     var messages: [RepoAIMessage] = []
     var contextPrompt: String? = nil
     var usedFallbackManifests: Bool = false
+    var fileTreePaths: [String] = []
+    var compactTreeText: String? = nil
+    var loadedSourceFiles: [String: String] = [:]
+    var statusMessage: String? = nil
     var modelName: String? = nil
     var promptDigest: String? = nil
     var summaryCacheKey: String? = nil
@@ -54,6 +61,7 @@ struct CachedRepoSummary: Codable, Equatable, Sendable {
     let content: String
     let reasoning: String?
     let usedFallbackManifests: Bool
+    let usedSourceFiles: [String]?
     let cachedAt: Date
 }
 
@@ -119,6 +127,7 @@ final class RepoAIStore {
         guard var conv = conversations[repositoryID] else { return }
         conv.isGenerating = false
         conv.isPreparingContext = false
+        conv.statusMessage = nil
         for index in conv.messages.indices where conv.messages[index].isStreaming {
             conv.messages[index].isStreaming = false
         }
@@ -153,14 +162,16 @@ final class RepoAIStore {
                     messages: [
                         RepoAIMessage(
                             role: .assistant,
-                            content: cached.content,
+                            content: RepoContextBuilder.stripDecorativeEmoji(cached.content),
                             reasoning: cached.reasoning ?? "",
                             isStreaming: false,
-                            isSummary: true
+                            isSummary: true,
+                            referencedFiles: cached.usedSourceFiles ?? []
                         )
                     ],
                     contextPrompt: nil,
                     usedFallbackManifests: cached.usedFallbackManifests,
+                    statusMessage: nil,
                     modelName: cached.model,
                     promptDigest: config.promptDigest,
                     summaryCacheKey: cacheKey,
@@ -181,6 +192,7 @@ final class RepoAIStore {
             messages: [],
             contextPrompt: nil,
             usedFallbackManifests: false,
+            statusMessage: "正在整理仓库上下文...",
             modelName: config.trimmedModel,
             promptDigest: config.promptDigest,
             summaryCacheKey: cacheKey,
@@ -213,13 +225,17 @@ final class RepoAIStore {
                 content: "",
                 reasoning: "",
                 isStreaming: true,
-                isSummary: true
+                isSummary: true,
+                referencedFiles: context.usedSourceFiles
             )
 
             self.updateConversation(for: repoID) { conv in
                 conv.contextPrompt = context.promptText
                 conv.usedFallbackManifests = context.usedFallbackManifests
+                conv.fileTreePaths = context.fileTreePaths
+                conv.compactTreeText = context.compactTreeText
                 conv.isPreparingContext = false
+                conv.statusMessage = nil
                 conv.messages = [placeholder]
             }
 
@@ -227,7 +243,7 @@ final class RepoAIStore {
                 AIChatMessagePayload(role: "system", content: config.effectiveSystemPrompt),
                 AIChatMessagePayload(
                     role: "user",
-                    content: "请结合以下仓库信息，为我生成一份清晰简洁的「AI 速览」：\n\n\(context.promptText)"
+                    content: "请结合以下仓库信息，为我生成一份清晰简洁的「AI 速览」。请使用纯文字 Markdown 排版，不要包含任何 Emoji、勾选图标或警告图标：\n\n\(context.promptText)"
                 )
             ]
 
@@ -237,7 +253,11 @@ final class RepoAIStore {
                 messageID: assistantID,
                 configuration: config,
                 messages: messages,
-                cacheTarget: (cacheKey: cacheKey, usedFallbackManifests: context.usedFallbackManifests)
+                cacheTarget: (
+                    cacheKey: cacheKey,
+                    usedFallbackManifests: context.usedFallbackManifests,
+                    usedSourceFiles: context.usedSourceFiles
+                )
             )
         }
 
@@ -282,6 +302,7 @@ final class RepoAIStore {
             conv.messages.append(assistantPlaceholder)
             conv.isGenerating = true
             conv.isPreparingContext = (existingContext == nil)
+            conv.statusMessage = (existingContext == nil) ? "正在整理仓库上下文..." : nil
             conv.errorMessage = nil
             conv.modelName = config.trimmedModel
             conv.promptDigest = config.promptDigest
@@ -309,10 +330,127 @@ final class RepoAIStore {
                 resolvedContext = context.promptText
                 self.updateConversation(for: repoID) { conv in
                     conv.contextPrompt = context.promptText
+                    conv.fileTreePaths = context.fileTreePaths
+                    conv.compactTreeText = context.compactTreeText
                     if !conv.isFromCache {
                         conv.usedFallbackManifests = context.usedFallbackManifests
                     }
                     conv.isPreparingContext = false
+                    conv.statusMessage = nil
+                }
+            }
+
+            var sourceFilesSection: String? = nil
+            let fileTreePaths = self.conversations[repoID]?.fileTreePaths ?? []
+            if !fileTreePaths.isEmpty {
+                self.updateConversation(for: repoID) { conv in
+                    conv.isPreparingContext = true
+                    conv.statusMessage = "正在定位相关源码文件..."
+                }
+
+                let cachedPaths = Array((self.conversations[repoID]?.loadedSourceFiles ?? [:]).keys).sorted()
+                let pickerMessages = RepoContextBuilder.buildSourceFileSelectionMessages(
+                    repository: repository,
+                    question: question,
+                    fileTreePaths: fileTreePaths,
+                    alreadyLoadedPaths: cachedPaths
+                )
+
+                let pickerOutput: String
+                do {
+                    pickerOutput = try await self.aiService.completeChat(
+                        configuration: config,
+                        messages: pickerMessages,
+                        maxTokens: 256,
+                        timeout: 20
+                    )
+                } catch is CancellationError {
+                    guard self.activeTaskIDs[repoID] == taskID else { return }
+                    self.finishStopped(repositoryID: repoID, messageID: assistantID)
+                    return
+                } catch {
+                    pickerOutput = ""
+                }
+                guard !Task.isCancelled, self.activeTaskIDs[repoID] == taskID else { return }
+
+                var selectedPaths = RepoContextBuilder.parseSelectedFilePaths(
+                    from: pickerOutput,
+                    allowedPaths: fileTreePaths
+                )
+                if selectedPaths.isEmpty {
+                    selectedPaths = RepoContextBuilder.extractMentionedFilePaths(
+                        from: question,
+                        allowedPaths: fileTreePaths
+                    )
+                }
+
+                if !selectedPaths.isEmpty {
+                    let cachedMap = self.conversations[repoID]?.loadedSourceFiles ?? [:]
+                    let missingPaths = selectedPaths.filter { cachedMap[$0] == nil }
+
+                    if !missingPaths.isEmpty {
+                        self.updateConversation(for: repoID) { conv in
+                            conv.statusMessage = "正在读取 \(selectedPaths.count) 个源码文件..."
+                        }
+
+                        let owner = repository.owner.login
+                        let repo = repository.name
+                        let ref = repository.defaultBranch
+                        let github = self.githubService
+                        let fetched = await withTaskGroup(of: (String, String?).self) { group in
+                            for path in missingPaths {
+                                group.addTask {
+                                    guard !Task.isCancelled else { return (path, nil) }
+                                    do {
+                                        let content = try await github.fetchSourceFile(
+                                            owner: owner,
+                                            repo: repo,
+                                            path: path,
+                                            ref: ref,
+                                            maxBytes: RepoContextBuilder.maxSourceFileBytes
+                                        )
+                                        return (path, content)
+                                    } catch {
+                                        return (path, nil)
+                                    }
+                                }
+                            }
+                            var results: [String: String] = [:]
+                            for await (path, content) in group {
+                                if let content, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    results[path] = content
+                                }
+                            }
+                            return results
+                        }
+
+                        guard !Task.isCancelled, self.activeTaskIDs[repoID] == taskID else { return }
+                        if !fetched.isEmpty {
+                            self.updateConversation(for: repoID) { conv in
+                                for (path, content) in fetched {
+                                    conv.loadedSourceFiles[path] = content
+                                }
+                            }
+                        }
+                    }
+
+                    let finalCache = self.conversations[repoID]?.loadedSourceFiles ?? [:]
+                    let loadedForTurn = selectedPaths.compactMap { path -> (path: String, content: String)? in
+                        guard let content = finalCache[path] else { return nil }
+                        return (path: path, content: content)
+                    }
+                    if !loadedForTurn.isEmpty {
+                        let pathsUsed = loadedForTurn.map(\.path)
+                        self.updateMessage(id: assistantID, in: repoID) { message in
+                            message.referencedFiles = pathsUsed
+                        }
+                        sourceFilesSection = RepoContextBuilder.formatSourceFilesSection(loadedForTurn)
+                    }
+                }
+
+                self.updateConversation(for: repoID) { conv in
+                    conv.isPreparingContext = false
+                    conv.statusMessage = nil
                 }
             }
 
@@ -320,6 +458,7 @@ final class RepoAIStore {
                 systemPrompt: config.effectiveSystemPrompt,
                 contextPrompt: resolvedContext,
                 supplementaryDocument: supplementaryDocument,
+                sourceFilesSection: sourceFilesSection,
                 priorMessages: priorMessages,
                 question: question
             )
@@ -373,7 +512,7 @@ final class RepoAIStore {
         messageID: UUID,
         configuration: AIConfiguration,
         messages: [AIChatMessagePayload],
-        cacheTarget: (cacheKey: String, usedFallbackManifests: Bool)?
+        cacheTarget: (cacheKey: String, usedFallbackManifests: Bool, usedSourceFiles: [String])?
     ) async {
         let stream = aiService.streamChat(configuration: configuration, messages: messages)
         do {
@@ -396,9 +535,13 @@ final class RepoAIStore {
             updateConversation(for: repositoryID) { conv in
                 conv.isGenerating = false
                 conv.isPreparingContext = false
+                conv.statusMessage = nil
                 if let index = conv.messages.firstIndex(where: { $0.id == messageID }) {
                     conv.messages[index].isStreaming = false
-                    finalizedContent = conv.messages[index].content.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let sanitized = RepoContextBuilder.stripDecorativeEmoji(conv.messages[index].content)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    conv.messages[index].content = sanitized
+                    finalizedContent = sanitized
                     finalizedReasoning = conv.messages[index].reasoning
                     if finalizedContent.isEmpty {
                         let errorText = AIServiceError.emptyResponse.localizedDescription
@@ -417,6 +560,7 @@ final class RepoAIStore {
                         content: finalizedContent,
                         reasoning: finalizedReasoning.isEmpty ? nil : finalizedReasoning,
                         usedFallbackManifests: cacheTarget.usedFallbackManifests,
+                        usedSourceFiles: cacheTarget.usedSourceFiles.isEmpty ? nil : cacheTarget.usedSourceFiles,
                         cachedAt: nowProvider()
                     )
                 )
@@ -430,6 +574,7 @@ final class RepoAIStore {
             updateConversation(for: repositoryID) { conv in
                 conv.isGenerating = false
                 conv.isPreparingContext = false
+                conv.statusMessage = nil
                 conv.errorMessage = message
                 if let index = conv.messages.firstIndex(where: { $0.id == messageID }) {
                     conv.messages[index].isStreaming = false
@@ -443,6 +588,7 @@ final class RepoAIStore {
         systemPrompt: String,
         contextPrompt: String,
         supplementaryDocument: ReadmeDocument?,
+        sourceFilesSection: String?,
         priorMessages: [RepoAIMessage],
         question: String
     ) -> [AIChatMessagePayload] {
@@ -478,7 +624,13 @@ final class RepoAIStore {
             totalChars += count
         }
         payloads.append(contentsOf: selected.reversed())
-        payloads.append(AIChatMessagePayload(role: "user", content: question))
+        let finalUserContent: String
+        if let sourceFilesSection, !sourceFilesSection.isEmpty {
+            finalUserContent = "\(sourceFilesSection)\n\n用户问题：\(question)"
+        } else {
+            finalUserContent = question
+        }
+        payloads.append(AIChatMessagePayload(role: "user", content: finalUserContent))
         return payloads
     }
 
@@ -491,6 +643,7 @@ final class RepoAIStore {
         updateConversation(for: repositoryID) { conv in
             conv.isGenerating = false
             conv.isPreparingContext = false
+            conv.statusMessage = nil
             if let index = conv.messages.firstIndex(where: { $0.id == messageID }) {
                 conv.messages[index].isStreaming = false
             }

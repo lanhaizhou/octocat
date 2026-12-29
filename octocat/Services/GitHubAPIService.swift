@@ -198,6 +198,102 @@ struct GitHubAPIService: Sendable {
         }
     }
 
+    func fetchRepositoryFileTree(
+        owner: String,
+        repo: String,
+        ref: String? = nil
+    ) async throws -> [RepositoryTreeEntry] {
+        let trimmedRef = ref?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let targetRef = trimmedRef.isEmpty ? "HEAD" : trimmedRef
+
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "api.github.com"
+        components.path = "/repos/\(owner)/\(repo)/git/trees/\(targetRef)"
+        components.queryItems = [URLQueryItem(name: "recursive", value: "1")]
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+
+        guard let url = components.url else { throw GitHubAPIError.invalidURL }
+        do {
+            let data = try await performRequest(url: url, cachePolicy: .useProtocolCachePolicy)
+            return try JSONDecoder().decode(RepositoryTreeResponse.self, from: data).tree
+        } catch GitHubAPIError.httpError(statusCode: 404), GitHubAPIError.httpError(statusCode: 409) {
+            return []
+        } catch let error as GitHubAPIError {
+            throw error
+        } catch {
+            throw GitHubAPIError.decodingError
+        }
+    }
+
+    func fetchSourceFile(
+        owner: String,
+        repo: String,
+        path: String,
+        ref: String? = nil,
+        maxBytes: Int = 200_000
+    ) async throws -> String? {
+        let cleanPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !cleanPath.isEmpty,
+              !cleanPath.split(separator: "/").contains("..")
+        else {
+            return nil
+        }
+
+        let trimmedRef = ref?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let canTryRaw = !trimmedRef.isEmpty
+            && trimmedRef != "HEAD"
+            && trimmedRef.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
+            && !trimmedRef.split(separator: "/").contains("..")
+
+        if canTryRaw {
+            var components = URLComponents()
+            components.scheme = "https"
+            components.host = "raw.githubusercontent.com"
+            components.path = "/\(owner)/\(repo)/\(trimmedRef)/\(cleanPath)"
+            if let rawURL = components.url {
+                var request = URLRequest(url: rawURL)
+                request.cachePolicy = .useProtocolCachePolicy
+                request.httpMethod = "GET"
+                request.timeoutInterval = 15
+                request.setValue("text/plain", forHTTPHeaderField: "Accept")
+                request.setValue("Octocat-iOS/1.0", forHTTPHeaderField: "User-Agent")
+
+                do {
+                    let (data, response) = try await session.data(for: request)
+                    if let httpResponse = response as? HTTPURLResponse,
+                       (200..<300).contains(httpResponse.statusCode) {
+                        guard data.count <= maxBytes, !data.prefix(2048).contains(0) else {
+                            return nil
+                        }
+                        if let text = String(data: data, encoding: .utf8) {
+                            return text
+                        }
+                    }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch let error as URLError where error.code == .cancelled {
+                    throw CancellationError()
+                } catch {
+                    // 公开直链失败时回退到 GitHub contents API。
+                }
+            }
+        }
+
+        guard let fallback = try await fetchTextFile(
+            owner: owner,
+            repo: repo,
+            path: cleanPath,
+            ref: trimmedRef.isEmpty ? nil : trimmedRef
+        ) else {
+            return nil
+        }
+        guard fallback.utf8.count <= maxBytes, !fallback.utf8.prefix(2048).contains(0) else {
+            return nil
+        }
+        return fallback
+    }
+
     private func fetchDocument(url: URL) async throws -> ReadmeDocument {
         let data = try await performRequest(url: url)
         guard let response = try? JSONDecoder().decode(GitHubReadmeResponse.self, from: data),

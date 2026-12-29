@@ -203,6 +203,70 @@ struct OpenAICompatibleAIService: Sendable {
         }
     }
 
+    func completeChat(
+        configuration: AIConfiguration,
+        messages: [AIChatMessagePayload],
+        maxTokens: Int? = 256,
+        timeout: TimeInterval = 25
+    ) async throws -> String {
+        guard configuration.isValid else {
+            throw configuration.chatCompletionsURL == nil
+                ? AIServiceError.invalidBaseURL
+                : AIServiceError.notConfigured
+        }
+        guard let url = configuration.chatCompletionsURL else {
+            throw AIServiceError.invalidBaseURL
+        }
+
+        let request = try Self.makeRequest(
+            url: url,
+            configuration: configuration,
+            messages: messages,
+            stream: false,
+            maxTokens: maxTokens,
+            timeout: timeout
+        )
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        } catch {
+            throw AIServiceError.networkError(error.localizedDescription)
+        }
+
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw AIServiceError.networkError("无效的服务器响应")
+        }
+
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            throw Self.mapHTTPError(statusCode: httpResponse.statusCode, data: data)
+        }
+
+        let contentType = httpResponse.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+        if contentType.contains("text/event-stream") {
+            var parser = OpenAISSEParser()
+            let payloads = parser.feed(data) + parser.finish()
+            var content = ""
+            for payload in payloads {
+                switch OpenAISSEParser.decodeDelta(from: payload) {
+                case .success(let delta):
+                    if let chunk = delta?.content {
+                        content += chunk
+                    }
+                case .failure(let error):
+                    throw error
+                }
+            }
+            return content
+        }
+
+        let delta = try Self.decodeNonStreamingDelta(from: data)
+        return delta.content ?? ""
+    }
+
     func testConnection(configuration: AIConfiguration) async throws {
         guard configuration.chatCompletionsURL != nil else {
             throw AIServiceError.invalidBaseURL

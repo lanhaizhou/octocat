@@ -382,15 +382,190 @@ struct AITests {
         try await service.testConnection(configuration: config)
     }
 
+    @Test func openAIServiceCompleteChatJSONAndSSE() async throws {
+        let session = makeSession()
+        let service = OpenAICompatibleAIService(session: session)
+        let config = AIConfiguration(
+            preset: .openai,
+            baseURL: "https://api.openai.com/v1",
+            apiKey: "sk-demo",
+            model: "gpt-4.1-mini",
+            systemPrompt: "",
+            source: .saved
+        )
+
+        AIStubProtocol.respond = { _, body in
+            #expect(body.contains(#""stream":false"#))
+            return AIStubResponse(body: #"{"choices":[{"message":{"content":"[\"src/main.swift\"]"}}]}"#)
+        }
+        let jsonReply = try await service.completeChat(
+            configuration: config,
+            messages: [AIChatMessagePayload(role: "user", content: "pick")]
+        )
+        #expect(jsonReply == #"["src/main.swift"]"#)
+
+        AIStubProtocol.respond = { _, _ in
+            AIStubResponse(
+                chunks: [
+                    Data("data: {\"choices\":[{\"delta\":{\"content\":\"[\\\"a.swift\\\"\"}}]}\n\n".utf8),
+                    Data("data: {\"choices\":[{\"delta\":{\"content\":\"]\"}}]}\n\n".utf8),
+                    Data("data: [DONE]\n\n".utf8)
+                ]
+            )
+        }
+        let sseReply = try await service.completeChat(
+            configuration: config,
+            messages: [AIChatMessagePayload(role: "user", content: "pick")]
+        )
+        #expect(sseReply == #"["a.swift"]"#)
+    }
+
+    @Test func sourceFileSelectionParsingAndMentionFallback() {
+        let allowed = [
+            "Package.swift",
+            "octocat/Services/AuthStore.swift",
+            "octocat/Services/StarStore.swift",
+            "octocat/Views/Detail/RepoDetailView.swift",
+            "octocat/Services/RepoAIStore.swift",
+            "octocat/Services/FeedChannelStore.swift"
+        ]
+
+        let rawWithThinkAndFence = """
+        <think>用户问登录逻辑，选择 AuthStore.swift 和 StarStore.swift</think>
+        ```json
+        ["./octocat/services/authstore.swift", "octocat/Services/AuthStore.swift", "nonexistent/Secret.swift", "Package.swift", "octocat/Services/StarStore.swift", "octocat/Services/RepoAIStore.swift", "octocat/Services/FeedChannelStore.swift"]
+        ```
+        """
+        let parsed = RepoContextBuilder.parseSelectedFilePaths(from: rawWithThinkAndFence, allowedPaths: allowed)
+        #expect(parsed == [
+            "octocat/Services/AuthStore.swift",
+            "Package.swift",
+            "octocat/Services/StarStore.swift",
+            "octocat/Services/RepoAIStore.swift"
+        ])
+
+        let wrapperParsed = RepoContextBuilder.parseSelectedFilePaths(
+            from: #"{"files":["octocat/Services/RepoAIStore.swift"]}"#,
+            allowedPaths: allowed
+        )
+        #expect(wrapperParsed == ["octocat/Services/RepoAIStore.swift"])
+
+        let mentioned = RepoContextBuilder.extractMentionedFilePaths(
+            from: "请问 AuthStore.swift 和 octocat/Services/StarStore.swift 里是怎么同步的？",
+            allowedPaths: allowed
+        )
+        #expect(mentioned == [
+            "octocat/Services/StarStore.swift",
+            "octocat/Services/AuthStore.swift"
+        ])
+    }
+
+    @Test func stripDecorativeEmojiPreservesCodeAndPunctuation() {
+        let input = """
+        ## ✅ 快速上手
+        ✅ 快速运行：执行 `echo "✅"` 查看结果
+        - ⚠️ 注意：App → 填 `GITHUB_OAUTH_CLIENT_ID`
+          - 🚀 缩进保留 — 还有中文标点。
+        1️⃣ 第一步：点击按钮
+        **✨ 亮点**：1. 简洁 • 2. 快速 ≥ 90%
+
+        ```swift
+        // 代码块里的 ✅ ⚠️ 🚀 必须保留
+        let flag = "✨"
+        ```
+        """
+        let expected = """
+        ## 快速上手
+        快速运行：执行 `echo "✅"` 查看结果
+        - 注意：App → 填 `GITHUB_OAUTH_CLIENT_ID`
+          - 缩进保留 — 还有中文标点。
+        1 第一步：点击按钮
+        **亮点**：1. 简洁 • 2. 快速 ≥ 90%
+
+        ```swift
+        // 代码块里的 ✅ ⚠️ 🚀 必须保留
+        let flag = "✨"
+        ```
+        """
+        #expect(RepoContextBuilder.stripDecorativeEmoji(input) == expected)
+    }
+
+    @Test func githubSourceFilePrefersRawAndRejectsBinary() async throws {
+        let session = makeSession()
+        let github = GitHubAPIService(session: session, token: nil)
+        var requestedHostsAndPaths: [String] = []
+
+        AIStubProtocol.respond = { request, _ in
+            let host = request.url?.host ?? ""
+            let path = request.url?.path ?? ""
+            requestedHostsAndPaths.append("\(host)\(path)")
+            if host == "raw.githubusercontent.com" && path.hasSuffix("/Sources/App.swift") {
+                return AIStubResponse(body: "let app = 1", headers: ["Content-Type": "text/plain"])
+            }
+            if host == "raw.githubusercontent.com" && path.hasSuffix("/Sources/Fallback.swift") {
+                return AIStubResponse(status: 404)
+            }
+            if host == "api.github.com" && path.hasSuffix("/contents/Sources/Fallback.swift") {
+                return AIStubResponse(body: self.base64JSON("let fallback = true", name: "Fallback.swift", path: "Sources/Fallback.swift"))
+            }
+            if host == "raw.githubusercontent.com" && path.hasSuffix("/Assets/blob.dat") {
+                return AIStubResponse(chunks: [Data([0x61, 0x00, 0x62])], headers: ["Content-Type": "application/octet-stream"])
+            }
+            return AIStubResponse(status: 404)
+        }
+
+        let rawContent = try await github.fetchSourceFile(
+            owner: "lanhaizhou",
+            repo: "octocat",
+            path: "Sources/App.swift",
+            ref: "main"
+        )
+        #expect(rawContent == "let app = 1")
+        #expect(requestedHostsAndPaths == ["raw.githubusercontent.com/lanhaizhou/octocat/main/Sources/App.swift"])
+
+        requestedHostsAndPaths.removeAll()
+        let fallbackContent = try await github.fetchSourceFile(
+            owner: "lanhaizhou",
+            repo: "octocat",
+            path: "Sources/Fallback.swift",
+            ref: "main"
+        )
+        #expect(fallbackContent == "let fallback = true")
+        #expect(requestedHostsAndPaths == [
+            "raw.githubusercontent.com/lanhaizhou/octocat/main/Sources/Fallback.swift",
+            "api.github.com/repos/lanhaizhou/octocat/contents/Sources/Fallback.swift"
+        ])
+
+        requestedHostsAndPaths.removeAll()
+        let binaryContent = try await github.fetchSourceFile(
+            owner: "lanhaizhou",
+            repo: "octocat",
+            path: "Assets/blob.dat",
+            ref: "main"
+        )
+        #expect(binaryContent == nil)
+        #expect(requestedHostsAndPaths == ["raw.githubusercontent.com/lanhaizhou/octocat/main/Assets/blob.dat"])
+    }
+
     @Test func repoContextBuilderCleansAndFallsBackToManifests() async {
         let session = makeSession()
         let github = GitHubAPIService(session: session, token: nil)
         let repo = sampleRepository()
 
-        // 1. 长 README（去除徽章和注释后仍 >= 200 字）不触发 /contents 请求
+        // 1. 长 README：仍拉取精简目录树 + 根清单，过滤无关文件，不读取入口源码文件
         var requestedPaths: [String] = []
         AIStubProtocol.respond = { request, _ in
-            requestedPaths.append(request.url?.path ?? "")
+            let host = request.url?.host ?? ""
+            let path = request.url?.path ?? ""
+            requestedPaths.append("\(host)\(path)")
+            if host == "api.github.com" && path == "/repos/lanhaizhou/octocat/git/trees/main" {
+                return AIStubResponse(
+                    body: #"{"truncated":false,"tree":[{"path":"Sources","type":"tree"},{"path":"Package.swift","type":"blob","size":120},{"path":"Sources/main.swift","type":"blob","size":200},{"path":"node_modules/pkg/index.js","type":"blob","size":50},{"path":"package-lock.json","type":"blob","size":500},{"path":"docs/logo.png","type":"blob","size":1000}]}"#
+                )
+            }
+            if host == "raw.githubusercontent.com" && path == "/lanhaizhou/octocat/main/Package.swift" {
+                return AIStubResponse(body: "// swift-tools-version: 6.2", headers: ["Content-Type": "text/plain"])
+            }
             return AIStubResponse(status: 404)
         }
 
@@ -409,29 +584,37 @@ struct AITests {
             primaryReadmeMarkdown: longReadme,
             apiService: github
         )
-        #expect(!longContext.usedFallbackManifests)
-        #expect(requestedPaths.isEmpty)
+        #expect(longContext.usedFallbackManifests)
+        #expect(longContext.usedSourceFiles.isEmpty)
+        #expect(longContext.fileTreePaths == ["Package.swift", "Sources/main.swift"])
+        #expect(longContext.compactTreeText?.contains("Sources/main.swift") == true)
+        #expect(longContext.promptText.contains("swift-tools-version"))
+        #expect(!longContext.promptText.contains("node_modules"))
+        #expect(!longContext.promptText.contains("package-lock.json"))
+        #expect(!longContext.promptText.contains("logo.png"))
         #expect(!longContext.promptText.contains("hidden comment"))
         #expect(!longContext.promptText.contains("img.shields.io"))
         #expect(longContext.promptText.contains("保留代码块中的注释"))
+        #expect(!requestedPaths.contains(where: { $0.contains("Sources/main.swift") }))
 
-        // 2. 短/缺失 README 触发根目录列表 + 最多 2 个高优先级清单文件
+        // 2. 短/缺失 README：额外自动读取入口源码文件
         requestedPaths.removeAll()
         AIStubProtocol.respond = { request, _ in
+            let host = request.url?.host ?? ""
             let path = request.url?.path ?? ""
-            requestedPaths.append(path)
-            switch path {
-            case "/repos/lanhaizhou/octocat/contents":
+            requestedPaths.append("\(host)\(path)")
+            if host == "api.github.com" && path == "/repos/lanhaizhou/octocat/git/trees/main" {
                 return AIStubResponse(
-                    body: #"[{"name":"src","path":"src","type":"dir","size":0},{"name":"Makefile","path":"Makefile","type":"file","size":10},{"name":"package.json","path":"package.json","type":"file","size":30},{"name":"Package.swift","path":"Package.swift","type":"file","size":40}]"#
+                    body: #"{"truncated":false,"tree":[{"path":"Package.swift","type":"blob","size":120},{"path":"Sources/main.swift","type":"blob","size":200}]}"#
                 )
-            case "/repos/lanhaizhou/octocat/contents/Package.swift":
-                return AIStubResponse(body: self.base64JSON("// swift-tools-version: 6.2", name: "Package.swift", path: "Package.swift"))
-            case "/repos/lanhaizhou/octocat/contents/package.json":
-                return AIStubResponse(body: self.base64JSON(#"{"name":"octocat"}"#, name: "package.json", path: "package.json"))
-            default:
-                return AIStubResponse(status: 404)
             }
+            if host == "raw.githubusercontent.com" && path == "/lanhaizhou/octocat/main/Package.swift" {
+                return AIStubResponse(body: "// swift-tools-version: 6.2", headers: ["Content-Type": "text/plain"])
+            }
+            if host == "raw.githubusercontent.com" && path == "/lanhaizhou/octocat/main/Sources/main.swift" {
+                return AIStubResponse(body: "print(\"hello octocat\")", headers: ["Content-Type": "text/plain"])
+            }
+            return AIStubResponse(status: 404)
         }
 
         let shortContext = await RepoContextBuilder.buildContext(
@@ -440,12 +623,42 @@ struct AITests {
             apiService: github
         )
         #expect(shortContext.usedFallbackManifests)
-        #expect(requestedPaths.contains("/repos/lanhaizhou/octocat/contents"))
-        #expect(requestedPaths.contains("/repos/lanhaizhou/octocat/contents/Package.swift"))
-        #expect(requestedPaths.contains("/repos/lanhaizhou/octocat/contents/package.json"))
-        #expect(!requestedPaths.contains("/repos/lanhaizhou/octocat/contents/Makefile"))
-        #expect(shortContext.promptText.contains("src/"))
-        #expect(shortContext.promptText.contains("swift-tools-version"))
+        #expect(shortContext.usedSourceFiles == ["Sources/main.swift"])
+        #expect(shortContext.promptText.contains("hello octocat"))
+
+        // 3. git/trees 返回 404 时回退到根目录 /contents
+        requestedPaths.removeAll()
+        AIStubProtocol.respond = { request, _ in
+            let host = request.url?.host ?? ""
+            let path = request.url?.path ?? ""
+            requestedPaths.append("\(host)\(path)")
+            switch path {
+            case "/repos/lanhaizhou/octocat/git/trees/main":
+                return AIStubResponse(status: 404)
+            case "/repos/lanhaizhou/octocat/contents":
+                return AIStubResponse(
+                    body: #"[{"name":"src","path":"src","type":"dir","size":0},{"name":"Makefile","path":"Makefile","type":"file","size":10},{"name":"package.json","path":"package.json","type":"file","size":30},{"name":"Package.swift","path":"Package.swift","type":"file","size":40}]"#
+                )
+            case "/lanhaizhou/octocat/main/Package.swift":
+                return AIStubResponse(body: "// swift-tools-version: 6.2", headers: ["Content-Type": "text/plain"])
+            case "/lanhaizhou/octocat/main/package.json":
+                return AIStubResponse(body: #"{"name":"octocat"}"#, headers: ["Content-Type": "text/plain"])
+            default:
+                return AIStubResponse(status: 404)
+            }
+        }
+
+        let fallbackTreeContext = await RepoContextBuilder.buildContext(
+            repository: repo,
+            primaryReadmeMarkdown: "Short intro.",
+            apiService: github
+        )
+        #expect(fallbackTreeContext.usedFallbackManifests)
+        #expect(requestedPaths.contains("api.github.com/repos/lanhaizhou/octocat/contents"))
+        #expect(fallbackTreeContext.promptText.contains("src/"))
+        #expect(fallbackTreeContext.promptText.contains("swift-tools-version"))
+        #expect(fallbackTreeContext.promptText.contains(#""name":"octocat""#))
+        #expect(!requestedPaths.contains(where: { $0.contains("Makefile") }))
     }
 
     @Test func repoAIStoreStreamingCachingFollowUpSupplementaryAndStop() async throws {
@@ -487,28 +700,59 @@ struct AITests {
             webBaseURL: nil
         )
 
-        var aiRequests = 0
-        var lastRequestBody = ""
-        AIStubProtocol.respond = { _, body in
-            aiRequests += 1
-            lastRequestBody = body
+        var aiStreamRequests = 0
+        var aiPickerRequests = 0
+        var pickerShouldFail = false
+        var authStoreFetchCount = 0
+        var lastStreamRequestBody = ""
+
+        AIStubProtocol.respond = { request, body in
+            let host = request.url?.host ?? ""
+            let path = request.url?.path ?? ""
+
+            if host == "api.github.com" && path == "/repos/lanhaizhou/octocat/git/trees/main" {
+                return AIStubResponse(
+                    body: #"{"truncated":false,"tree":[{"path":"README.md","type":"blob","size":1200},{"path":"Package.swift","type":"blob","size":300},{"path":"octocat/Services/AuthStore.swift","type":"blob","size":800}]}"#
+                )
+            }
+            if host == "raw.githubusercontent.com" && path == "/lanhaizhou/octocat/main/Package.swift" {
+                return AIStubResponse(body: "// swift-tools-version: 6.2", headers: ["Content-Type": "text/plain"])
+            }
+            if host == "raw.githubusercontent.com" && path == "/lanhaizhou/octocat/main/octocat/Services/AuthStore.swift" {
+                authStoreFetchCount += 1
+                return AIStubResponse(body: "final class AuthStore { func requireAuthentication() {} }", headers: ["Content-Type": "text/plain"])
+            }
+
+            if body.contains(#""stream":false"#) {
+                aiPickerRequests += 1
+                if pickerShouldFail {
+                    return AIStubResponse(status: 500, body: #"{"error":{"message":"boom"}}"#)
+                }
+                return AIStubResponse(body: #"{"choices":[{"message":{"content":"[\"octocat/Services/AuthStore.swift\"]"}}]}"#)
+            }
+
+            aiStreamRequests += 1
+            lastStreamRequestBody = body
             return AIStubResponse(
                 chunks: [
                     Data("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"梳理结构\"}}]}\n\n".utf8),
-                    Data("data: {\"choices\":[{\"delta\":{\"content\":\"## 一句话定位\\nOctocat 客户端\"}}]}\n\n".utf8),
+                    Data("data: {\"choices\":[{\"delta\":{\"content\":\"## ✅ 一句话定位\\nOctocat 客户端\"}}]}\n\n".utf8),
                     Data("data: [DONE]\n\n".utf8)
                 ]
             )
         }
 
-        // 1. 首次生成速览（不携带 supplementary 文档）
+        // 1. 首次生成速览（不携带 supplementary 文档，也不触发选文件调用）
         store.loadOrGenerateSummary(for: repo, primaryReadme: longReadme)
         try await waitUntil { !store.conversation(for: repo.id).isGenerating }
 
-        #expect(aiRequests == 1)
-        #expect(!lastRequestBody.contains("GUIDE.md"))
+        #expect(aiStreamRequests == 1)
+        #expect(aiPickerRequests == 0)
+        #expect(authStoreFetchCount == 0)
+        #expect(!lastStreamRequestBody.contains("GUIDE.md"))
+        #expect(store.conversation(for: repo.id).fileTreePaths.contains("octocat/Services/AuthStore.swift"))
         #expect(store.conversation(for: repo.id).messages.first?.reasoning == "梳理结构")
-        #expect(store.conversation(for: repo.id).messages.first?.content.contains("Octocat 客户端") == true)
+        #expect(store.conversation(for: repo.id).messages.first?.content == "## 一句话定位\nOctocat 客户端")
         #expect(store.cacheStorageBytes > 0)
 
         // 2. 新建 Store 实例应直接命中持久化缓存，零额外请求
@@ -521,30 +765,63 @@ struct AITests {
         reloadedStore.loadOrGenerateSummary(for: repo, primaryReadme: longReadme)
         let cachedConv = reloadedStore.conversation(for: repo.id)
         #expect(cachedConv.isFromCache)
-        #expect(aiRequests == 1)
+        #expect(aiStreamRequests == 1)
 
-        // 3. 追问阶段携带当前打开的补充文档
+        // 3. 追问阶段触发选文件并按需拉取 AuthStore.swift，同时携带补充文档
         reloadedStore.sendFollowUp(
-            "怎么运行测试？",
+            "怎么运行测试？登录鉴权在哪里？",
             for: repo,
             primaryReadme: longReadme,
             supplementaryDocument: supplementary
         )
         try await waitUntil { !reloadedStore.conversation(for: repo.id).isGenerating }
-        #expect(aiRequests == 2)
-        #expect(lastRequestBody.contains("GUIDE.md"))
-        #expect(lastRequestBody.contains("swift test"))
+        #expect(aiPickerRequests == 1)
+        #expect(aiStreamRequests == 2)
+        #expect(authStoreFetchCount == 1)
+        #expect(lastStreamRequestBody.contains("GUIDE.md"))
+        #expect(lastStreamRequestBody.contains("swift test"))
+        #expect(lastStreamRequestBody.contains("requireAuthentication"))
+        #expect(reloadedStore.conversation(for: repo.id).messages.last?.referencedFiles == ["octocat/Services/AuthStore.swift"])
 
-        // 4. pushedAt 变更应使缓存失效并重新生成
+        // 4. 再次追问选中同一文件时命中内存缓存，不重复请求 GitHub
+        reloadedStore.sendFollowUp(
+            "requireAuthentication 怎么调用？",
+            for: repo,
+            primaryReadme: longReadme,
+            supplementaryDocument: nil
+        )
+        try await waitUntil { !reloadedStore.conversation(for: repo.id).isGenerating }
+        #expect(aiPickerRequests == 2)
+        #expect(aiStreamRequests == 3)
+        #expect(authStoreFetchCount == 1)
+
+        // 5. 选文件接口失败时自动降级，追问仍可正常完成
+        pickerShouldFail = true
+        reloadedStore.sendFollowUp(
+            "总结一下整体架构",
+            for: repo,
+            primaryReadme: longReadme,
+            supplementaryDocument: nil
+        )
+        try await waitUntil { !reloadedStore.conversation(for: repo.id).isGenerating }
+        #expect(aiPickerRequests == 3)
+        #expect(aiStreamRequests == 4)
+        #expect(reloadedStore.conversation(for: repo.id).errorMessage == nil)
+        #expect(reloadedStore.conversation(for: repo.id).messages.last?.referencedFiles.isEmpty == true)
+
+        // 6. pushedAt 变更应使缓存失效并重新生成
         let updatedRepo = sampleRepository(id: 202, pushedAt: "2026-12-02T00:00:00Z")
         reloadedStore.loadOrGenerateSummary(for: updatedRepo, primaryReadme: longReadme)
         try await waitUntil { !reloadedStore.conversation(for: updatedRepo.id).isGenerating }
-        #expect(aiRequests == 3)
+        #expect(aiStreamRequests == 5)
 
-        // 5. stopGeneration 停止流式输出且不写入持久化缓存
+        // 7. stopGeneration 停止流式输出且不写入持久化缓存
         let stopRepo = sampleRepository(id: 303, pushedAt: "2026-12-03T00:00:00Z")
-        AIStubProtocol.respond = { _, _ in
-            AIStubResponse(
+        AIStubProtocol.respond = { request, _ in
+            if request.url?.host == "api.github.com" {
+                return AIStubResponse(body: #"{"truncated":false,"tree":[]}"#)
+            }
+            return AIStubResponse(
                 chunks: [
                     Data("data: {\"choices\":[{\"delta\":{\"content\":\"半截内容\"}}]}\n\n".utf8)
                 ],
@@ -561,7 +838,7 @@ struct AITests {
         #expect(reloadedStore.conversation(for: stopRepo.id).messages.first?.isStreaming == false)
         #expect(reloadedStore.cacheStorageBytes == bytesBeforeStop)
 
-        // 6. clearSummaryCache 清空持久化字节数
+        // 8. clearSummaryCache 清空持久化字节数
         reloadedStore.clearSummaryCache()
         #expect(reloadedStore.cacheStorageBytes == 0)
     }

@@ -13,6 +13,7 @@ struct ProfileView: View {
 
     @State private var isShowingCoverPicker = false
     @State private var isShowingSidebar = false
+    @State private var sidebarDragOffset: CGFloat = 0
     @State private var isShowingBrowsingHistory = false
     @State private var isShowingClearCacheAlert = false
     @State private var isShowingSignOutAlert = false
@@ -31,6 +32,7 @@ struct ProfileView: View {
     @Environment(BrowsingHistoryStore.self) private var historyStore
     @Environment(AppearanceStore.self) private var appearanceStore
     @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var tabNamespace
 
     var body: some View {
@@ -307,7 +309,8 @@ struct ProfileView: View {
     }
 
     private func openSidebar() {
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
+        sidebarDragOffset = 0
+        withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.86)) {
             isShowingSidebar = true
         }
     }
@@ -641,253 +644,78 @@ struct ProfileView: View {
     // MARK: - Left Sidebar Drawer
 
     private var sidebarOverlay: some View {
-        ZStack(alignment: .leading) {
-            Color.black.opacity(0.32)
-                .ignoresSafeArea()
-                .transition(.opacity)
-                .onTapGesture {
-                    closeSidebar()
-                }
+        GeometryReader { proxy in
+            let drawerWidth = min(304, max(268, proxy.size.width * 0.80))
+            let scrimProgress = max(0, 1 + sidebarDragOffset / drawerWidth)
 
-            sidebarPanel
-                .transition(.move(edge: .leading))
+            ZStack(alignment: .leading) {
+                Color.black.opacity(0.32 * scrimProgress)
+                    .ignoresSafeArea()
+                    .transition(.opacity)
+                    .onTapGesture {
+                        closeSidebar()
+                    }
+                    .accessibilityLabel("关闭侧边栏")
+                    .accessibilityAddTraits(.isButton)
+
+                ProfileSidebarView(
+                    user: viewModel.user,
+                    fallbackLogin: authStore.currentUserLogin,
+                    isAuthenticated: authStore.isAuthenticated,
+                    browsingHistoryCount: historyStore.entries.count,
+                    activeModelName: aiSettingsStore.activeConfiguration?.trimmedModel,
+                    cacheSizeText: cacheSizeText,
+                    didClearCache: didClearCache,
+                    onOpenHistory: {
+                        closeSidebar()
+                        isShowingBrowsingHistory = true
+                    },
+                    onOpenAISettings: {
+                        closeSidebar()
+                        isShowingAISettings = true
+                    },
+                    onClearCache: {
+                        isShowingClearCacheAlert = true
+                    },
+                    onSwitchAccount: {
+                        closeSidebar()
+                        authStore.presentLoginSheet()
+                    },
+                    onSignOut: {
+                        isShowingSignOutAlert = true
+                    }
+                )
+                .frame(width: drawerWidth)
+                .frame(maxHeight: .infinity)
+                .offset(x: sidebarDragOffset)
+                .transition(reduceMotion ? .opacity : .move(edge: .leading))
                 .gesture(
-                    DragGesture(minimumDistance: 20)
+                    DragGesture(minimumDistance: 24)
+                        .onChanged { value in
+                            let isHorizontal = abs(value.translation.width) > abs(value.translation.height) * 1.2
+                            if sidebarDragOffset < 0 || (value.translation.width < 0 && isHorizontal) {
+                                sidebarDragOffset = min(0, value.translation.width)
+                            }
+                        }
                         .onEnded { value in
-                            if value.translation.width < -60 {
+                            let isHorizontalClose = abs(value.translation.width) > abs(value.translation.height) * 1.2
+                            if isHorizontalClose && (value.translation.width < -60 || value.predictedEndTranslation.width < -140) {
                                 closeSidebar()
+                            } else {
+                                withAnimation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.88)) {
+                                    sidebarDragOffset = 0
+                                }
                             }
                         }
                 )
-        }
-    }
-
-    private var sidebarPanel: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 6) {
-                    browsingHistoryButton
-
-                    // 2. AI Model Settings
-                    Button {
-                        closeSidebar()
-                        isShowingAISettings = true
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 16, weight: .regular))
-                                .foregroundStyle(.primary)
-                                .frame(width: 22)
-                            Text("AI 模型设置")
-                                .font(.system(size: 14.5, weight: .medium))
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            Text(aiSettingsStore.activeConfiguration?.trimmedModel ?? "未配置")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .frame(maxWidth: 96, alignment: .trailing)
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 12)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    // 3. Inline Appearance Mode Switcher
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 12) {
-                            Image(systemName: "paintbrush")
-                                .font(.system(size: 16, weight: .regular))
-                                .foregroundStyle(.primary)
-                                .frame(width: 22)
-                            Text("外观模式")
-                                .font(.system(size: 14.5, weight: .medium))
-                                .foregroundStyle(.primary)
-                            Spacer()
-                        }
-
-                        HStack(spacing: 4) {
-                            ForEach(AppAppearance.allCases) { option in
-                                let isSelected = appearanceStore.appearance == option
-                                Button {
-                                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                                        appearanceStore.appearance = option
-                                    }
-                                } label: {
-                                    Text(option.title)
-                                        .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-                                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 7)
-                                        .background {
-                                            if isSelected {
-                                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                                    .fill(Color.octocatSurface)
-                                                    .shadow(color: .black.opacity(0.06), radius: 2, x: 0, y: 1)
-                                            }
-                                        }
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityAddTraits(isSelected ? .isSelected : [])
-                            }
-                        }
-                        .padding(3)
-                        .background(
-                            Color.octocatProfileCanvas,
-                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        )
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 10)
-
-                    Divider()
-                        .opacity(0.45)
-                        .padding(.vertical, 6)
-                        .padding(.horizontal, 8)
-
-                    // 3. Clear Cache
-                    Button {
-                        isShowingClearCacheAlert = true
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "xmark.bin")
-                                .font(.system(size: 16, weight: .regular))
-                                .foregroundStyle(.primary)
-                                .frame(width: 22)
-                            Text("清除缓存")
-                                .font(.system(size: 14.5, weight: .medium))
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            if didClearCache {
-                                Text("已清理")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(.green)
-                            } else if !cacheSizeText.isEmpty {
-                                Text(cacheSizeText)
-                                    .font(.system(size: 12))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 12)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    if authStore.isAuthenticated {
-                        Divider()
-                            .opacity(0.45)
-                            .padding(.vertical, 6)
-                            .padding(.horizontal, 8)
-
-                        if let login = viewModel.user?.login ?? authStore.currentUserLogin {
-                            HStack(spacing: 12) {
-                                Image(systemName: "person.circle")
-                                    .font(.system(size: 16, weight: .regular))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 22)
-                                Text("@\(login)")
-                                    .font(.system(size: 13.5, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                Spacer()
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                        }
-
-                        Button {
-                            closeSidebar()
-                            authStore.presentLoginSheet()
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "person.2")
-                                    .font(.system(size: 16, weight: .regular))
-                                    .foregroundStyle(.primary)
-                                    .frame(width: 22)
-                                Text("切换账号")
-                                    .font(.system(size: 14.5, weight: .medium))
-                                    .foregroundStyle(.primary)
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 12)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            isShowingSignOutAlert = true
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "rectangle.portrait.and.arrow.right")
-                                    .font(.system(size: 16, weight: .regular))
-                                    .foregroundStyle(Color.octocatAccentRed)
-                                    .frame(width: 22)
-                                Text("退出登录")
-                                    .font(.system(size: 14.5, weight: .medium))
-                                    .foregroundStyle(Color.octocatAccentRed)
-                                Spacer()
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 12)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.top, 16)
-                .padding(.bottom, 12)
             }
-
-            Spacer(minLength: 0)
         }
-        .frame(width: 272)
-        .frame(maxHeight: .infinity)
-        .background(Color.octocatSurface.ignoresSafeArea(edges: .vertical))
-        .shadow(color: .black.opacity(0.14), radius: 14, x: 4, y: 0)
-    }
-
-    private var browsingHistoryButton: some View {
-        Button {
-            closeSidebar()
-            isShowingBrowsingHistory = true
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "clock.arrow.circlepath")
-                    .frame(width: 22)
-                Text("浏览记录")
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-                if !historyStore.entries.isEmpty {
-                    Text(historyStore.entries.count.formatted())
-                        .font(.footnote.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, 10)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     private func closeSidebar() {
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.88)) {
             isShowingSidebar = false
+            sidebarDragOffset = 0
         }
     }
 
