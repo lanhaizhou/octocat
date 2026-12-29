@@ -13,6 +13,9 @@ struct RepoDetailView: View {
     @Environment(StarStore.self) private var starStore
     @Environment(RepoInteractionStore.self) private var interactionStore
     @Environment(BrowsingHistoryStore.self) private var historyStore
+    @Environment(AppearanceStore.self) private var appearanceStore
+    @Environment(AISettingsStore.self) private var aiSettingsStore
+    @Environment(RepoAIStore.self) private var aiStore
 
     private let collapsedBlockLimit = 10
 
@@ -29,6 +32,7 @@ struct RepoDetailView: View {
     @State private var didCopyRepoName = false
 
     // Transient UI state
+    @State private var isShowingAISummarySheet = false
     @State private var isShowingForkSheet = false
     @State private var forkDefaultBranchOnly = true
     @State private var forkSheetError: String?
@@ -129,13 +133,15 @@ struct RepoDetailView: View {
             }
 
             #if os(iOS)
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                aiSummaryButton
                 if let url = repository.htmlURL {
                     shareButton(url: url)
                 }
             }
             #else
-            ToolbarItem(placement: .automatic) {
+            ToolbarItemGroup(placement: .automatic) {
+                aiSummaryButton
                 if let url = repository.htmlURL {
                     shareButton(url: url)
                 }
@@ -144,6 +150,19 @@ struct RepoDetailView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             bottomInteractionArea
+        }
+        .sheet(isPresented: $isShowingAISummarySheet) {
+            RepoAISummarySheet(
+                repository: repository,
+                primaryReadmeMarkdown: documentCache[.defaultReadme]?.document.markdown,
+                supplementaryDocument: isViewingAlternateDocument ? readmeDocument : nil
+            )
+            .environment(aiSettingsStore)
+            .environment(aiStore)
+            .environment(appearanceStore)
+            .presentationDetents([.fraction(0.88), .large])
+            .presentationDragIndicator(.visible)
+            .preferredColorScheme(appearanceStore.appearance.colorScheme)
         }
         .sheet(isPresented: $isShowingForkSheet) {
             forkConfirmationSheet
@@ -214,6 +233,18 @@ struct RepoDetailView: View {
                 .foregroundStyle(.primary)
                 .lineLimit(1)
         }
+    }
+
+    private var aiSummaryButton: some View {
+        Button {
+            isShowingAISummarySheet = true
+        } label: {
+            Image(systemName: "sparkles")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Color.primary)
+        }
+        .tint(Color.primary)
+        .accessibilityLabel("AI 速览")
     }
 
     private func shareButton(url: URL) -> some View {

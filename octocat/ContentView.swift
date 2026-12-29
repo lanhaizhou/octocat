@@ -7,6 +7,8 @@ struct ContentView: View {
 
     @State private var selection = Section.discover
     @State private var authStore = AuthStore.shared
+    @State private var aiSettingsStore = AISettingsStore.shared
+    @State private var aiStore = RepoAIStore()
     @State private var starStore = StarStore()
     @State private var interactionStore = RepoInteractionStore()
     @State private var historyStore = BrowsingHistoryStore()
@@ -40,6 +42,8 @@ struct ContentView: View {
             }
         }
         .environment(authStore)
+        .environment(aiSettingsStore)
+        .environment(aiStore)
         .environment(starStore)
         .environment(interactionStore)
         .environment(historyStore)

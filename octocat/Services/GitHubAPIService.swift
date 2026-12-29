@@ -166,6 +166,38 @@ struct GitHubAPIService: Sendable {
         return try await fetchDocument(url: url)
     }
 
+    func fetchRepositoryRootContents(owner: String, repo: String) async throws -> [RepositoryContentEntry] {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "api.github.com"
+        components.path = "/repos/\(owner)/\(repo)/contents"
+
+        guard let url = components.url else { throw GitHubAPIError.invalidURL }
+        do {
+            let data = try await performRequest(url: url)
+            return try JSONDecoder().decode([RepositoryContentEntry].self, from: data)
+        } catch GitHubAPIError.httpError(statusCode: 404) {
+            return []
+        } catch let error as GitHubAPIError {
+            throw error
+        } catch {
+            throw GitHubAPIError.decodingError
+        }
+    }
+
+    func fetchTextFile(
+        owner: String,
+        repo: String,
+        path: String,
+        ref: String? = nil
+    ) async throws -> String? {
+        do {
+            return try await fetchMarkdownFile(owner: owner, repo: repo, path: path, ref: ref).markdown
+        } catch GitHubAPIError.httpError(statusCode: 404), GitHubAPIError.decodingError {
+            return nil
+        }
+    }
+
     private func fetchDocument(url: URL) async throws -> ReadmeDocument {
         let data = try await performRequest(url: url)
         guard let response = try? JSONDecoder().decode(GitHubReadmeResponse.self, from: data),

@@ -71,6 +71,7 @@
 
 ### 仓库详情 & 发布者主页
 - **原生 README 阅读器**：自研零依赖 Markdown 解析器，原生渲染标题、代码块、表格、任务列表、GitHub Alerts 与图片/徽章排布，并支持点击相对链接直接切换阅读仓库内的其他 `.md` 文档。
+- **AI 速览与多轮追问**：详情页右上角一键唤起 **AI 速览**（OpenAI 兼容接口，支持 SSE 流式输出），自动总结项目定位、核心亮点、技术栈与上手方式；自动折叠展示推理模型的 `reasoning_content` 思考过程；底部常驻输入框支持围绕项目继续多轮追问（当前打开其他 `.md` 文档时也会作为追问参考）；README 缺失或过短时自动补拉根目录结构与关键清单文件。
 - **快捷互动**：支持一键复制仓库全名、分享链接，以及在底部操作 **Star**、**Watch** 和 **Fork**。
 - **发布者主页**：点击卡片底部、热榜行或详情页顶部的发布者头像/昵称即可进入个人或组织主页，查看公开仓库与动态时间线；个人主页还会展示公开的 Star 列表。
 
@@ -78,8 +79,9 @@
 - **沉浸式个人主页**：支持自定义封面（内置「深林雾色」「午夜深海」「暮色紫烟」「暗夜微光」「极光松影」5 套哑光预设，也可从相册选取），集中展示获 Star 总数（为 0 时自动隐藏）、我的仓库、Star 列表与公开动态。
 - **侧边栏工具箱**：
   - **浏览记录**：自动保存最近打开的 50 个仓库，支持一键清空。
+  - **AI 模型设置**：内置 OpenAI / DeepSeek / 通义千问 / Gemini / OpenRouter / Ollama（本地） / 自定义模板，API Key 加密存于 Keychain，支持自定义系统提示词与测试连接。
   - **外观模式**：行内即时切换「跟随系统 / 浅色 / 深色」。
-  - **清除缓存**：显示本地缓存大小，确认后清理浏览记录、网络响应缓存与仓库更新日期缓存（不影响已保存的 Star 与封面设置）。
+  - **清除缓存**：显示本地缓存大小，确认后清理浏览记录、网络响应缓存、仓库更新日期缓存与 AI 速览缓存（不影响已保存的 Star、封面设置与 AI 模型配置）。
 
 ### 体验细节
 - **匿名即用**：无需配置 Token 即可浏览发现页、热榜、搜索、阅读 README 并使用本机收藏；配置 Token 后自动解锁关注流与云端同步。
@@ -127,8 +129,15 @@ open octocat.xcodeproj
 - **方式三：`.env` / 环境变量回退（仅开发调试）**
   若 Keychain 中尚未登录，可在 `.env` 中配置 `GITHUB_TOKEN=your_github_personal_access_token`（或同名启动环境变量）作为回退凭据；退出登录后本次运行不会再次回退读取 `.env`。
 
+### 3. 配置 AI 速览模型（可选）
+
+- **方式一：应用内配置（推荐）**
+  在「我」侧边栏打开 **「AI 模型设置」**（或首次在详情页点击右上角 `sparkles` 图标时按引导进入），选择预设模板（OpenAI / DeepSeek / 通义千问 / Gemini / OpenRouter / 本地 Ollama / 自定义）并填写接口地址、Model 与 API Key（加密存于 Keychain，本地 Ollama 可留空），点击「测试连接」验证后保存即可。
+- **方式二：`.env` 开发回退**
+  未在应用内保存配置时，可在 `.env` 或启动环境变量中设置 `AI_API_BASE_URL`、`AI_API_KEY`、`AI_MODEL` 作为默认回退。
+
 > [!WARNING]
-> `.env` 已被 `.gitignore` 忽略，且 Release 构建会自动排除该文件；但 Debug 应用包会包含 `.env`，**请勿分发含有个人 `GITHUB_TOKEN` 的 Debug 构建产物**。
+> `.env` 已被 `.gitignore` 忽略，且 Release 构建会自动排除该文件；但 Debug 应用包会包含 `.env`，**请勿分发含有个人 `GITHUB_TOKEN` 或 `AI_API_KEY` 的 Debug 构建产物**。
 
 ## 架构与测试
 
@@ -137,17 +146,18 @@ open octocat.xcodeproj
 ```text
 octocat/
 ├── octocat/
-│   ├── Models/          # 仓库、账号、动态、频道与认证会话等数据模型
-│   ├── Services/        # GitHub REST/OAuth API、AuthStore、Keychain、Star/Watch/Fork 等状态服务
+│   ├── Models/          # 仓库、账号、动态、频道、认证会话与 AI 配置等数据模型
+│   ├── Services/        # GitHub REST/OAuth API、OpenAI SSE、上下文构建、Keychain 与状态服务
 │   ├── ViewModels/      # 发现、关注、热榜与主页状态（当前账号与公开主页共用 ProfileViewModel）
 │   └── Views/
+│       ├── AI/          # AI 速览与流式追问 Sheet、AI 模型设置页
 │       ├── Auth/        # GitHub 登录 Sheet（Device Flow + PAT 备选）
 │       ├── Feed/        # 发现 / 关注双列瀑布流与卡片视图
 │       ├── Ranking/     # 近 7 天 / 近 30 天热榜
 │       ├── Detail/      # 仓库详情与自研 Markdown 解析/渲染器
 │       ├── Profile/     # 个人/组织主页、动态时间线、封面选择器与浏览记录
 │       └── Components/  # 错落封面、瀑布流网格、流式标签与骨架屏等复用组件
-├── Tests/               # 网络、认证与刷新、状态管理与 Markdown 解析回归测试
+├── Tests/               # 网络、认证与刷新、AI 流式与缓存、状态管理与 Markdown 解析回归测试
 ├── docs/images/         # Logo 与界面预览截图
 └── Package.swift        # 供 SwiftPM 独立测试业务逻辑的描述文件
 ```

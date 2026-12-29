@@ -317,3 +317,13 @@ struct GitHubRepoSubscription: Decodable, Sendable {
         return subscribed ? .watching : .notWatching
     }
 }
+
+struct RepositoryContentEntry: Codable, Hashable, Sendable {
+    let name: String
+    let path: String
+    let type: String
+    let size: Int?
+
+    var isDirectory: Bool { type == "dir" }
+    var isFile: Bool { type == "file" }
+}
