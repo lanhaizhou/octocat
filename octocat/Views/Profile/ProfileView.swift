@@ -16,6 +16,7 @@ struct ProfileView: View {
     @State private var isShowingBrowsingHistory = false
     @State private var isShowingClearCacheAlert = false
     @State private var isShowingSignOutAlert = false
+    @State private var isShowingAISettings = false
     @State private var cacheSizeText = ""
     @State private var didClearCache = false
     @State private var didCopyGitHubID = false
@@ -23,6 +24,8 @@ struct ProfileView: View {
     @State private var coverHeaderHeight: CGFloat = 0
 
     @Environment(AuthStore.self) private var authStore
+    @Environment(AISettingsStore.self) private var aiSettingsStore
+    @Environment(RepoAIStore.self) private var aiStore
     @Environment(StarStore.self) private var starStore
     @Environment(RepoInteractionStore.self) private var interactionStore
     @Environment(BrowsingHistoryStore.self) private var historyStore
@@ -68,6 +71,11 @@ struct ProfileView: View {
                 .presentationDetents([.medium, .large])
                 .preferredColorScheme(appearanceStore.appearance.colorScheme)
         }
+        .sheet(isPresented: $isShowingAISettings) {
+            AISettingsSheet()
+                .environment(aiSettingsStore)
+                .preferredColorScheme(appearanceStore.appearance.colorScheme)
+        }
         .navigationDestination(isPresented: $isShowingBrowsingHistory) {
             BrowsingHistoryView()
         }
@@ -80,7 +88,7 @@ struct ProfileView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("将清理浏览记录、网络缓存和仓库更新日期，不影响 GitHub 上的 Star 和封面设置。")
+            Text("将清理浏览记录、网络缓存、仓库更新日期和 AI 速览缓存，不影响 GitHub 上的 Star、封面设置与 AI 模型配置。")
         }
         .alert("退出登录", isPresented: $isShowingSignOutAlert) {
             Button("退出", role: .destructive) {
@@ -660,7 +668,36 @@ struct ProfileView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     browsingHistoryButton
 
-                    // 2. Inline Appearance Mode Switcher
+                    // 2. AI Model Settings
+                    Button {
+                        closeSidebar()
+                        isShowingAISettings = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 16, weight: .regular))
+                                .foregroundStyle(.primary)
+                                .frame(width: 22)
+                            Text("AI 模型设置")
+                                .font(.system(size: 14.5, weight: .medium))
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text(aiSettingsStore.activeConfiguration?.trimmedModel ?? "未配置")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .frame(maxWidth: 96, alignment: .trailing)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 12)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    // 3. Inline Appearance Mode Switcher
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 12) {
                             Image(systemName: "paintbrush")
@@ -858,9 +895,9 @@ struct ProfileView: View {
 
     private func calculateCacheSize() -> String {
         var totalBytes: Int64 = Int64(URLCache.shared.currentDiskUsage + URLCache.shared.currentMemoryUsage)
-        totalBytes += historyStore.storageByteCount + interactionStore.commitDateStorageBytes
+        totalBytes += historyStore.storageByteCount + interactionStore.commitDateStorageBytes + aiStore.cacheStorageBytes
 
-        if totalBytes < 1024 && historyStore.entries.isEmpty {
+        if totalBytes < 1024 && historyStore.entries.isEmpty && aiStore.cacheStorageBytes == 0 {
             return "0 KB"
         }
 
@@ -873,6 +910,7 @@ struct ProfileView: View {
     private func clearLocalCache() {
         historyStore.clear()
         interactionStore.clearCommitDateCache()
+        aiStore.clearSummaryCache()
         URLCache.shared.removeAllCachedResponses()
 
         cacheSizeText = calculateCacheSize()
